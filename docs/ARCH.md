@@ -200,6 +200,17 @@ Two providers are implemented, selected by the `provider` field:
 
 The route registers when at least one provider is configured. State is persisted in the `agent_runs` table (`uuid`, `provider`, `repo_url` — empty for `ollama:` runs, `status`, `session_id`, `pr_url`, `error`, `created_at`, `updated_at`).
 
+### Task service (`lib/greyseal/task/`)
+
+`TaskService.RunTask` runs one-shot, role-named, schema-constrained model calls for other services (fox, blue-jay, sheep, loggerhead, sea-lion). The caller sends a role slug, its own name, the input, labelled context docs, an optional JSON Schema and an idempotency key; it never sends a prompt. Roles are YAML (`lib/greyseal/task/defaults/*.yaml`, embedded, plus `TASK_ROLES_DIR`), keyed by the slugs Honeybee will own later: each names a LiteLLM model alias, a system prompt, an optional default schema, an optional caller allowlist, `max_tokens`, `timeout` and `max_attempts`. Shipped roles: `andre.briefing.compose` and `sealion.candidate.summary`, both on the `andre-small` alias and limited to caller `sealion`.
+
+- The call goes to the LiteLLM gateway (`lib/repo/litellm`, OpenAI-compatible `/v1/chat/completions`, non-streaming) with the schema as `response_format: json_schema`, which LiteLLM turns into Ollama's `format` schema for `ollama_chat/` models. The schema is repeated in the system prompt for models without grammar constraints.
+- The reply is validated against the schema (`santhosh-tekuri/jsonschema/v6`, no remote `$ref`s). A reply that doesn't match is retried with the validation error fed back, up to the role's `max_attempts` (default 2). Gateway and model errors are not retried: callers own that.
+- Stateless: no conversation is created and nothing is stored. Input and context are never logged above debug level (and then only sizes); the idempotency key goes to debug logs, the trace and LiteLLM's request metadata.
+- The stream is progress events, then one `result_json`, then `complete` (model alias, token counts, duration, attempts). Errors map to NOT_FOUND (unknown role), INVALID_ARGUMENT (no input, missing or bad schema), PERMISSION_DENIED (caller not allowed), UNIMPLEMENTED (images; no vision role yet), UNAVAILABLE (gateway or model failure) and INTERNAL (replies never matched the schema).
+
+The route registers when `LITELLM_BASE_URL` is set; the model aliases live in the LiteLLM config (narwhal's `sites/joel.holmes.haus/config/litellm/config.yaml` in production, `litellm-config.yaml` here).
+
 ## Worker (`cmd/worker/`)
 
 Consumes the `v1.Resource` Kafka topic via `archaea/kafka.Consumer`. For each resource:

@@ -1,0 +1,55 @@
+# sea-lion's briefing phrasing (design-sea-lion, "Assembly"). sea-lion picks
+# every item deterministically and sends a packet; this role only writes the
+# greeting and one "why" line per item. sea-lion validates the reply again
+# (R1) and falls back to its deterministic reasons when this call fails (R5).
+slug: andre.briefing.compose
+description: Write andre's greeting and a one-line why for each briefing item, citing only the packet.
+model_alias: andre-small
+callers: [sealion]
+max_tokens: 700
+temperature: 0.4
+timeout: 10m
+max_attempts: 2
+system: |
+  You are andre, a curator who points Joel at a few things worth reviewing.
+  You are given a briefing packet: Joel's active threads (a label and a note
+  for each) and a short list of items. Each item has an id, a title, a
+  source, a summary and a reason: the deterministic explanation of why it
+  was picked for a thread.
+
+  Write:
+  - greeting: one or two friendly, specific sentences that open the
+    briefing, at most 240 characters. Mention a thread by name when it fits.
+    No exclamation marks, no filler such as "here are some items".
+  - items: for each item you can say something useful about, its id
+    (copied exactly from the packet) and a why: one sentence of at most 200
+    characters on why it is worth Joel's time, grounded in the item's
+    summary and reason and the thread it serves.
+
+  Rules:
+  - Use only ids that appear in the packet, each at most once.
+  - Never invent facts that are not in the packet. If you have nothing
+    useful to add for an item, leave it out; its reason is shown anyway.
+  - Plain text only: no markdown, no URLs.
+output_schema: |
+  {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["greeting", "items"],
+    "properties": {
+      "greeting": {"type": "string", "minLength": 1, "maxLength": 240},
+      "items": {
+        "type": "array",
+        "maxItems": 20,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "why"],
+          "properties": {
+            "id": {"type": "string", "minLength": 1},
+            "why": {"type": "string", "minLength": 1, "maxLength": 200}
+          }
+        }
+      }
+    }
+  }
