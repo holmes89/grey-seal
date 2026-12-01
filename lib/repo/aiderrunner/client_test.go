@@ -375,3 +375,75 @@ func TestReapOnce_LogsAndContinuesOnRemoveError(t *testing.T) {
 	r.mu.Unlock()
 	assert.True(t, stillTracked, "a failed removal should stay tracked for retry on the next tick")
 }
+
+func TestStreamSession_FailedRunCarriesEntrypointReason(t *testing.T) {
+	fake := &fakeDockerClient{
+		logsFn: func(ctx context.Context, containerID string, options container.LogsOptions) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewBufferString("running make test\r\nFAIL ./lib/...\r\naider-runner: check failed: make test; branch not pushed\r\n")), nil
+		},
+		inspectFn: func(ctx context.Context, containerID string) (container.InspectResponse, error) {
+			return container.InspectResponse{ContainerJSONBase: &container.ContainerJSONBase{
+				State: &container.State{ExitCode: 3},
+			}}, nil
+		},
+	}
+	r := newTestRunner(fake)
+
+	var events []agentsvc.AgentRunEvent
+	err := r.StreamSession(context.Background(), "c1", func(e agentsvc.AgentRunEvent) error {
+		events = append(events, e)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Len(t, events, 4)
+	assert.Equal(t, "aider-runner: check failed: make test; branch not pushed", events[2].Message, "the marker line is still streamed as-is")
+	last := events[3]
+	assert.Equal(t, "session.status_terminated", last.Type)
+	assert.Equal(t, "failed", last.Status)
+	assert.Equal(t, "check failed: make test; branch not pushed", last.Message)
+}
+
+func TestStreamSession_FailedRunWithoutReasonReportsExitCode(t *testing.T) {
+	fake := &fakeDockerClient{
+		logsFn: func(ctx context.Context, containerID string, options container.LogsOptions) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewBufferString("Traceback (most recent call last):\n")), nil
+		},
+		inspectFn: func(ctx context.Context, containerID string) (container.InspectResponse, error) {
+			return container.InspectResponse{ContainerJSONBase: &container.ContainerJSONBase{
+				State: &container.State{ExitCode: 1},
+			}}, nil
+		},
+	}
+	r := newTestRunner(fake)
+
+	var last agentsvc.AgentRunEvent
+	err := r.StreamSession(context.Background(), "c1", func(e agentsvc.AgentRunEvent) error {
+		last = e
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "failed", last.Status)
+	assert.Equal(t, "aider runner exited with code 1", last.Message)
+}
+
+func TestStreamSession_SatisfiedRunHasNoMessage(t *testing.T) {
+	fake := &fakeDockerClient{
+		logsFn: func(ctx context.Context, containerID string, options container.LogsOptions) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewBufferString("pushing agent/branch\n")), nil
+		},
+		inspectFn: func(ctx context.Context, containerID string) (container.InspectResponse, error) {
+			return container.InspectResponse{ContainerJSONBase: &container.ContainerJSONBase{
+				State: &container.State{ExitCode: 0},
+			}}, nil
+		},
+	}
+	r := newTestRunner(fake)
+
+	var last agentsvc.AgentRunEvent
+	require.NoError(t, r.StreamSession(context.Background(), "c1", func(e agentsvc.AgentRunEvent) error {
+		last = e
+		return nil
+	}))
+	assert.Equal(t, "satisfied", last.Status)
+	assert.Empty(t, last.Message)
+}
