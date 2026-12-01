@@ -42,7 +42,8 @@ const (
 type DraftServiceClient interface {
 	// DraftDocument streams the draft's markdown as it is generated. The final
 	// message has done=true and carries the full body, plus proposed specs
-	// parsed from a design's "Domain objects" section.
+	// parsed from a design's "Domain objects" section, or proposed tickets
+	// parsed from a DRAFT_KIND_TICKETS draft's ticket table.
 	DraftDocument(context.Context, *connect.Request[services.DraftDocumentRequest]) (*connect.ServerStreamForClient[services.DraftDocumentChunk], error)
 }
 
@@ -81,7 +82,8 @@ func (c *draftServiceClient) DraftDocument(ctx context.Context, req *connect.Req
 type DraftServiceHandler interface {
 	// DraftDocument streams the draft's markdown as it is generated. The final
 	// message has done=true and carries the full body, plus proposed specs
-	// parsed from a design's "Domain objects" section.
+	// parsed from a design's "Domain objects" section, or proposed tickets
+	// parsed from a DRAFT_KIND_TICKETS draft's ticket table.
 	DraftDocument(context.Context, *connect.Request[services.DraftDocumentRequest], *connect.ServerStream[services.DraftDocumentChunk]) error
 }
 

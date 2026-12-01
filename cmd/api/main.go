@@ -22,6 +22,8 @@ import (
 	draftgrpc "github.com/holmes89/grey-seal/lib/greyseal/draft/grpc"
 	resourcesvc "github.com/holmes89/grey-seal/lib/greyseal/resource"
 	resourcegrpc "github.com/holmes89/grey-seal/lib/greyseal/resource/grpc"
+	tasksvc "github.com/holmes89/grey-seal/lib/greyseal/task"
+	taskgrpc "github.com/holmes89/grey-seal/lib/greyseal/task/grpc"
 	"github.com/holmes89/grey-seal/lib/greyseal/worktype"
 	worktypegrpc "github.com/holmes89/grey-seal/lib/greyseal/worktype/grpc"
 	"github.com/holmes89/grey-seal/lib/repo"
@@ -29,6 +31,7 @@ import (
 	"github.com/holmes89/grey-seal/lib/repo/cache"
 	"github.com/holmes89/grey-seal/lib/repo/draftstore"
 	"github.com/holmes89/grey-seal/lib/repo/github"
+	"github.com/holmes89/grey-seal/lib/repo/litellm"
 	"github.com/holmes89/grey-seal/lib/repo/mcpclient"
 	"github.com/holmes89/grey-seal/lib/repo/ollama"
 	"github.com/holmes89/grey-seal/lib/repo/ollamarunner"
@@ -253,6 +256,24 @@ func main() {
 	draftPath, draftHandler := servicesv1connect.NewDraftServiceHandler(draftgrpc.NewDraftHandler(draftSvc))
 	logger.Info("registering draft service route", zap.String("path", draftPath), zap.String("model", draftModel))
 	srv.Handle(draftPath, draftHandler)
+
+	// TaskService: one-shot, role-named, schema-constrained calls for other
+	// services (fox, blue-jay, sheep, loggerhead, sea-lion), through the
+	// LiteLLM gateway. Roles come from the embedded defaults plus
+	// TASK_ROLES_DIR. Needs LITELLM_BASE_URL; a bad role file stops start-up
+	// so a broken catalog is never served.
+	if litellmBaseURL := os.Getenv("LITELLM_BASE_URL"); litellmBaseURL != "" {
+		taskRoles, err := tasksvc.LoadRoles(os.Getenv("TASK_ROLES_DIR"))
+		if err != nil {
+			logger.Fatal("failed to load task roles", zap.Error(err))
+		}
+		taskSvc := tasksvc.NewTaskService(taskRoles, litellm.NewClient(litellmBaseURL, os.Getenv("LITELLM_API_KEY"), nil), logger)
+		taskPath, taskHandler := servicesv1connect.NewTaskServiceHandler(taskgrpc.NewTaskHandler(taskSvc))
+		logger.Info("registering task service route", zap.String("path", taskPath), zap.Int("roles", len(taskRoles.List())))
+		srv.Handle(taskPath, taskHandler)
+	} else {
+		logger.Warn("LITELLM_BASE_URL not set — task service route disabled")
+	}
 
 	srv.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

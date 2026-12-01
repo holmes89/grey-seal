@@ -36,3 +36,13 @@ packages:
       outpkg: "mocks"
       mockname: "Mock{{.InterfaceName}}"
       filename: "mock_{{.InterfaceName | lower}}.go"
+  github.com/holmes89/grey-seal/lib/greyseal/task:
+    config:
+      dir: "lib/greyseal/task/mocks"
+      outpkg: "mocks"
+      mockname: "Mock{{.InterfaceName}}"
+      filename: "mock_{{.InterfaceName | lower}}.go"
+    interfaces:
+      Service:
+      Completer:
+      Roles:

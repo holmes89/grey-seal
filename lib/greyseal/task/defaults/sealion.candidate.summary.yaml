@@ -1,0 +1,39 @@
+# sea-lion's one-time candidate summary (design-sea-lion, "Ingest and
+# summaries"; R6: at most once per candidate). The GREY-19 spike found
+# Lynx's own summary pipeline covers saved websites only, so sea-lion keeps
+# this role. Input: the article title plus up to the first 1,500 words of
+# its text.
+slug: sealion.candidate.summary
+description: Summarize a feed article in two sentences and pick up to five keywords.
+model_alias: andre-small
+callers: [sealion]
+max_tokens: 300
+temperature: 0.2
+timeout: 5m
+max_attempts: 2
+system: |
+  You summarize one article from a feed for a personal reading list.
+  The input is the article's title followed by its text (often the feed's
+  description, sometimes cut short).
+
+  Write:
+  - summary: at most two plain sentences, at most 300 characters, saying
+    what the article is about and its main point. Do not start with "This
+    article". Use only what the text says.
+  - keywords: one to five short lowercase topic keywords (one to three
+    words each), most specific first.
+output_schema: |
+  {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["summary", "keywords"],
+    "properties": {
+      "summary": {"type": "string", "minLength": 1, "maxLength": 300},
+      "keywords": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 5,
+        "items": {"type": "string", "minLength": 1, "maxLength": 40}
+      }
+    }
+  }
