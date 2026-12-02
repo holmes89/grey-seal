@@ -52,9 +52,10 @@ The compose file starts PostgreSQL, Qdrant, Ollama, Redpanda, the API server, an
 | `REMORA_MCP_URL` | _(unset)_ | Remora MCP endpoint; enables Keep on chat drafts |
 | `OLLAMA_CHAT_MODEL` | `deepseek-r1` | Model name for chat completions |
 | `SHRIKE_URL` | `http://shrike:9000` | Vector search service URL |
-| `LITELLM_BASE_URL` | _(unset)_ | LiteLLM Proxy base URL — the agent service route is disabled entirely if unset |
+| `LITELLM_BASE_URL` | _(unset)_ | LiteLLM Proxy base URL — the aider agent provider and the task service route are disabled if unset |
 | `LITELLM_API_KEY` | _(empty)_ | Key for the LiteLLM Proxy, must match its `LITELLM_MASTER_KEY` |
 | `LITELLM_MODEL` | `qwen-coder` | Model name as configured in `litellm-config.yaml` |
+| `TASK_ROLES_DIR` | _(unset)_ | Directory of `*.yaml` task roles layered over the embedded defaults in `lib/greyseal/task/defaults` (same `slug` replaces a default, a new `slug` adds one). A role file that does not load stops start-up |
 | `AIDER_RUNNER_IMAGE` | `ghcr.io/holmes89/greyseal-aider-runner:latest` | Image used for each agent run's disposable container (see `docker/aider-runner`) |
 | `AIDER_RUNNER_NETWORK` | _(unset)_ | Docker network to attach each agent run's container to, so it can resolve `litellm` (and other compose services) by hostname — set to the compose project's network name (e.g. `joelholmeshaus_web`) in production. Unset leaves containers on the daemon's default bridge network |
 | `AIDER_RUNNER_DATA_DIR` | _(unset)_ | Host path bind-mounted at `/data` in each agent run's container — lets a caller like beaver share a local, non-GitHub bare git repo with the spawned container by writing to the same host directory (beaver's local-only "implement TODOs" mode, no repo URL required). Unset disables the mount |

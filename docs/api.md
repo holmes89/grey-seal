@@ -17,9 +17,6 @@
   
     - [Source](#schemas-greyseal-v1-Source)
   
-- [schemas/greyseal/v1/role.proto](#schemas_greyseal_v1_role-proto)
-    - [Role](#schemas-greyseal-v1-Role)
-  
 - [schemas/greyseal/v1/services/agent.proto](#schemas_greyseal_v1_services_agent-proto)
     - [AgentRunEvent](#schemas-greyseal-services-v1-AgentRunEvent)
     - [GetAgentRunRequest](#schemas-greyseal-services-v1-GetAgentRunRequest)
@@ -41,6 +38,8 @@
     - [DeleteConversationResponse](#schemas-greyseal-services-v1-DeleteConversationResponse)
     - [GetConversationRequest](#schemas-greyseal-services-v1-GetConversationRequest)
     - [GetConversationResponse](#schemas-greyseal-services-v1-GetConversationResponse)
+    - [KeepDraftRequest](#schemas-greyseal-services-v1-KeepDraftRequest)
+    - [KeepDraftResponse](#schemas-greyseal-services-v1-KeepDraftResponse)
     - [ListConversationsRequest](#schemas-greyseal-services-v1-ListConversationsRequest)
     - [ListConversationsResponse](#schemas-greyseal-services-v1-ListConversationsResponse)
     - [SubmitFeedbackRequest](#schemas-greyseal-services-v1-SubmitFeedbackRequest)
@@ -72,19 +71,23 @@
   
     - [ResourceService](#schemas-greyseal-services-v1-ResourceService)
   
-- [schemas/greyseal/v1/services/role.proto](#schemas_greyseal_v1_services_role-proto)
-    - [CreateRoleRequest](#schemas-greyseal-services-v1-CreateRoleRequest)
-    - [CreateRoleResponse](#schemas-greyseal-services-v1-CreateRoleResponse)
-    - [DeleteRoleRequest](#schemas-greyseal-services-v1-DeleteRoleRequest)
-    - [DeleteRoleResponse](#schemas-greyseal-services-v1-DeleteRoleResponse)
-    - [GetRoleRequest](#schemas-greyseal-services-v1-GetRoleRequest)
-    - [GetRoleResponse](#schemas-greyseal-services-v1-GetRoleResponse)
-    - [ListRolesRequest](#schemas-greyseal-services-v1-ListRolesRequest)
-    - [ListRolesResponse](#schemas-greyseal-services-v1-ListRolesResponse)
-    - [UpdateRoleRequest](#schemas-greyseal-services-v1-UpdateRoleRequest)
-    - [UpdateRoleResponse](#schemas-greyseal-services-v1-UpdateRoleResponse)
+- [schemas/greyseal/v1/services/task.proto](#schemas_greyseal_v1_services_task-proto)
+    - [RunTaskEvent](#schemas-greyseal-services-v1-RunTaskEvent)
+    - [RunTaskRequest](#schemas-greyseal-services-v1-RunTaskRequest)
+    - [TaskComplete](#schemas-greyseal-services-v1-TaskComplete)
+    - [TaskContextDoc](#schemas-greyseal-services-v1-TaskContextDoc)
+    - [TaskProgress](#schemas-greyseal-services-v1-TaskProgress)
   
-    - [RoleService](#schemas-greyseal-services-v1-RoleService)
+    - [TaskService](#schemas-greyseal-services-v1-TaskService)
+  
+- [schemas/greyseal/v1/worktype.proto](#schemas_greyseal_v1_worktype-proto)
+    - [WorkType](#schemas-greyseal-v1-WorkType)
+  
+- [schemas/greyseal/v1/services/worktype.proto](#schemas_greyseal_v1_services_worktype-proto)
+    - [ListWorkTypesRequest](#schemas-greyseal-services-v1-ListWorkTypesRequest)
+    - [ListWorkTypesResponse](#schemas-greyseal-services-v1-ListWorkTypesResponse)
+  
+    - [WorkTypeService](#schemas-greyseal-services-v1-WorkTypeService)
   
 - [Scalar Value Types](#scalar-value-types)
 
@@ -146,12 +149,14 @@ Conversation is a chat session that persists and can be resumed.
 | ----- | ---- | ----- | ----------- |
 | uuid | [string](#string) |  |  |
 | title | [string](#string) |  | title is an optional display name; can be set manually or auto-generated from the first exchange. |
-| role_uuid | [string](#string) |  | role_uuid optionally links to a Role that sets the system prompt. |
 | resource_uuids | [string](#string) | repeated | resource_uuids optionally scopes retrieval to a specific set of resources. When empty, all indexed resources are searched. |
 | summary | [string](#string) |  | summary holds a rolling compressed summary of older messages to manage context window length. |
 | messages | [Message](#schemas-greyseal-v1-Message) | repeated |  |
 | created_at | [google.protobuf.Timestamp](#google-protobuf-Timestamp) |  |  |
 | updated_at | [google.protobuf.Timestamp](#google-protobuf-Timestamp) |  |  |
+| work_type | [string](#string) |  | work_type is the id of the work type (design, discovery, ...) chosen for this conversation. &#34;pending&#34; until the user answers the welcome message; empty on conversations created before work types existed (plain chat). |
+| pending_chain_offer | [string](#string) |  | pending_chain_offer is the work type id offered as a next step after keeping a draft (e.g. &#34;design&#34; after a discovery doc is kept), empty once answered or when no chain was offered. |
+| pending_chain_offer_source | [string](#string) |  | pending_chain_offer_source is the kept draft&#39;s own content, used as the seed when the offer is accepted instead of re-deriving it from the chat transcript. Empty alongside pending_chain_offer. |
 
 
 
@@ -173,6 +178,8 @@ Message is a single turn in a conversation.
 | resource_uuids | [string](#string) | repeated | resource_uuids holds references to indexed resources used to generate this response (populated for ASSISTANT messages). |
 | feedback | [int32](#int32) |  | feedback allows simple quality tracking: -1 negative, 0 neutral, 1 positive. |
 | created_at | [google.protobuf.Timestamp](#google-protobuf-Timestamp) |  |  |
+| draft_kind | [string](#string) |  | draft_kind is set (discovery, design, tickets) on assistant messages that are drafts the user can keep or retry; empty for ordinary messages. |
+| kept_ref | [string](#string) |  | kept_ref records where a kept draft was written, e.g. &#34;design:&lt;uuid&gt;&#34;; empty until the draft is kept. |
 
 
 
@@ -244,42 +251,6 @@ Resource represents an ingested and indexed document used as conversation contex
 | SOURCE_PDF | 2 |  |
 | SOURCE_TEXT | 3 |  |
 
-
- 
-
- 
-
- 
-
-
-
-<a name="schemas_greyseal_v1_role-proto"></a>
-<p align="right"><a href="#top">Top</a></p>
-
-## schemas/greyseal/v1/role.proto
-
-
-
-<a name="schemas-greyseal-v1-Role"></a>
-
-### Role
-Role is a reusable named system prompt that can be assigned to a conversation
-to shape how the chatbot responds. Leaving role_uuid blank on a conversation
-means no system prompt is applied.
-
-
-| Field | Type | Label | Description |
-| ----- | ---- | ----- | ----------- |
-| uuid | [string](#string) |  |  |
-| name | [string](#string) |  |  |
-| system_prompt | [string](#string) |  |  |
-| created_at | [google.protobuf.Timestamp](#google-protobuf-Timestamp) |  |  |
-
-
-
-
-
- 
 
  
 
@@ -466,6 +437,7 @@ AgentRunEvent is one relayed event from a running agent session.
 | ----- | ---- | ----- | ----------- |
 | conversation_uuid | [string](#string) |  |  |
 | content | [string](#string) |  |  |
+| regenerate | [bool](#bool) |  | regenerate discards the latest draft and drafts again from the same input (Retry). content is ignored. |
 
 
 
@@ -499,7 +471,6 @@ resource references and uuid set.
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
 | title | [string](#string) |  | title is optional; left blank it can be auto-generated after the first exchange. |
-| role_uuid | [string](#string) |  | role_uuid optionally assigns a Role system prompt to this conversation. |
 | resource_uuids | [string](#string) | repeated | resource_uuids optionally scopes retrieval to specific resources. |
 
 
@@ -577,6 +548,41 @@ resource references and uuid set.
 
 
 
+<a name="schemas-greyseal-services-v1-KeepDraftRequest"></a>
+
+### KeepDraftRequest
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| conversation_uuid | [string](#string) |  |  |
+| message_uuid | [string](#string) |  |  |
+| project_uuid | [string](#string) |  | project_uuid is the Remora project a design or tickets draft is created in. |
+| product_uuid | [string](#string) |  | product_uuid is the Remora product a discovery draft is created under. |
+| design_uuid | [string](#string) |  | design_uuid optionally links kept tickets to a design. |
+| narwhal_doc_uuid | [string](#string) |  | narwhal_doc_uuid optionally links a kept design back to the discovery doc it was drafted from. |
+
+
+
+
+
+
+<a name="schemas-greyseal-services-v1-KeepDraftResponse"></a>
+
+### KeepDraftResponse
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| data | [schemas.greyseal.v1.Message](#schemas-greyseal-v1-Message) |  | data is the draft message with kept_ref set. |
+
+
+
+
+
+
 <a name="schemas-greyseal-services-v1-ListConversationsRequest"></a>
 
 ### ListConversationsRequest
@@ -646,7 +652,6 @@ resource references and uuid set.
 | ----- | ---- | ----- | ----------- |
 | uuid | [string](#string) |  |  |
 | title | [string](#string) | optional | Fields that can be mutated after creation. |
-| role_uuid | [string](#string) | optional |  |
 | resource_uuids | [string](#string) | repeated |  |
 
 
@@ -688,6 +693,7 @@ resource references and uuid set.
 | UpdateConversation | [UpdateConversationRequest](#schemas-greyseal-services-v1-UpdateConversationRequest) | [UpdateConversationResponse](#schemas-greyseal-services-v1-UpdateConversationResponse) |  |
 | DeleteConversation | [DeleteConversationRequest](#schemas-greyseal-services-v1-DeleteConversationRequest) | [DeleteConversationResponse](#schemas-greyseal-services-v1-DeleteConversationResponse) |  |
 | Chat | [ChatRequest](#schemas-greyseal-services-v1-ChatRequest) | [ChatResponse](#schemas-greyseal-services-v1-ChatResponse) stream | Chat sends a user message and streams back the assistant response token by token. |
+| KeepDraft | [KeepDraftRequest](#schemas-greyseal-services-v1-KeepDraftRequest) | [KeepDraftResponse](#schemas-greyseal-services-v1-KeepDraftResponse) | KeepDraft writes a draft message to Remora and records where it went. |
 | SubmitFeedback | [SubmitFeedbackRequest](#schemas-greyseal-services-v1-SubmitFeedbackRequest) | [SubmitFeedbackResponse](#schemas-greyseal-services-v1-SubmitFeedbackResponse) | SubmitFeedback records user feedback on an assistant message. |
 
  
@@ -961,156 +967,99 @@ rabbit).
 
 
 
-<a name="schemas_greyseal_v1_services_role-proto"></a>
+<a name="schemas_greyseal_v1_services_task-proto"></a>
 <p align="right"><a href="#top">Top</a></p>
 
-## schemas/greyseal/v1/services/role.proto
+## schemas/greyseal/v1/services/task.proto
 
 
 
-<a name="schemas-greyseal-services-v1-CreateRoleRequest"></a>
+<a name="schemas-greyseal-services-v1-RunTaskEvent"></a>
 
-### CreateRoleRequest
-
-
-
-| Field | Type | Label | Description |
-| ----- | ---- | ----- | ----------- |
-| data | [schemas.greyseal.v1.Role](#schemas-greyseal-v1-Role) |  |  |
-
-
-
-
-
-
-<a name="schemas-greyseal-services-v1-CreateRoleResponse"></a>
-
-### CreateRoleResponse
+### RunTaskEvent
 
 
 
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
-| data | [schemas.greyseal.v1.Role](#schemas-greyseal-v1-Role) |  |  |
+| progress | [TaskProgress](#schemas-greyseal-services-v1-TaskProgress) |  |  |
+| result_json | [string](#string) |  | result_json is the validated reply, sent once. |
+| complete | [TaskComplete](#schemas-greyseal-services-v1-TaskComplete) |  |  |
 
 
 
 
 
 
-<a name="schemas-greyseal-services-v1-DeleteRoleRequest"></a>
+<a name="schemas-greyseal-services-v1-RunTaskRequest"></a>
 
-### DeleteRoleRequest
-
-
-
-| Field | Type | Label | Description |
-| ----- | ---- | ----- | ----------- |
-| uuid | [string](#string) |  |  |
-
-
-
-
-
-
-<a name="schemas-greyseal-services-v1-DeleteRoleResponse"></a>
-
-### DeleteRoleResponse
-
-
-
-
-
-
-
-<a name="schemas-greyseal-services-v1-GetRoleRequest"></a>
-
-### GetRoleRequest
+### RunTaskRequest
 
 
 
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
-| uuid | [string](#string) |  |  |
+| role | [string](#string) |  | role is the role&#39;s slug, e.g. &#34;andre.briefing.compose&#34;. |
+| caller | [string](#string) |  | caller names the calling service, e.g. &#34;sealion&#34;; roles may restrict it. |
+| input | [string](#string) |  | input is the task&#39;s main material (a packet, a draft, an article). |
+| context | [TaskContextDoc](#schemas-greyseal-services-v1-TaskContextDoc) | repeated | context is labelled reference material (style guide, glossary...). |
+| output_schema | [string](#string) |  | output_schema is a JSON Schema the reply must match. Empty uses the role&#39;s default schema; a role without one then fails INVALID_ARGUMENT. |
+| images | [bytes](#bytes) | repeated | images are for vision roles only; none exist yet. |
+| idempotency_key | [string](#string) |  | idempotency_key identifies the caller&#39;s unit of work (for example &#34;candidate:42&#34;). RunTask stores nothing, so it is used for tracing and debug logs only; deduplication stays with the caller. |
 
 
 
 
 
 
-<a name="schemas-greyseal-services-v1-GetRoleResponse"></a>
+<a name="schemas-greyseal-services-v1-TaskComplete"></a>
 
-### GetRoleResponse
-
-
-
-| Field | Type | Label | Description |
-| ----- | ---- | ----- | ----------- |
-| data | [schemas.greyseal.v1.Role](#schemas-greyseal-v1-Role) |  |  |
-
-
-
-
-
-
-<a name="schemas-greyseal-services-v1-ListRolesRequest"></a>
-
-### ListRolesRequest
+### TaskComplete
 
 
 
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
-| count | [int32](#int32) | optional |  |
-| cursor | [string](#string) | optional |  |
+| role | [string](#string) |  |  |
+| model | [string](#string) |  | model is the LiteLLM alias the role named. |
+| prompt_tokens | [int32](#int32) |  |  |
+| completion_tokens | [int32](#int32) |  |  |
+| duration_ms | [int64](#int64) |  |  |
+| attempts | [int32](#int32) |  |  |
 
 
 
 
 
 
-<a name="schemas-greyseal-services-v1-ListRolesResponse"></a>
+<a name="schemas-greyseal-services-v1-TaskContextDoc"></a>
 
-### ListRolesResponse
-
-
-
-| Field | Type | Label | Description |
-| ----- | ---- | ----- | ----------- |
-| data | [schemas.greyseal.v1.Role](#schemas-greyseal-v1-Role) | repeated |  |
-| cursor | [string](#string) |  |  |
-| count | [int32](#int32) |  |  |
-
-
-
-
-
-
-<a name="schemas-greyseal-services-v1-UpdateRoleRequest"></a>
-
-### UpdateRoleRequest
+### TaskContextDoc
 
 
 
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
-| uuid | [string](#string) |  |  |
-| data | [schemas.greyseal.v1.Role](#schemas-greyseal-v1-Role) |  |  |
+| label | [string](#string) |  |  |
+| text | [string](#string) |  |  |
+| source_uuid | [string](#string) |  |  |
 
 
 
 
 
 
-<a name="schemas-greyseal-services-v1-UpdateRoleResponse"></a>
+<a name="schemas-greyseal-services-v1-TaskProgress"></a>
 
-### UpdateRoleResponse
+### TaskProgress
 
 
 
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
-| data | [schemas.greyseal.v1.Role](#schemas-greyseal-v1-Role) |  |  |
+| stage | [string](#string) |  | stage: &#34;calling_model&#34; | &#34;invalid_reply&#34; (a retry follows). |
+| message | [string](#string) |  |  |
+| attempt | [int32](#int32) |  |  |
 
 
 
@@ -1123,18 +1072,109 @@ rabbit).
  
 
 
-<a name="schemas-greyseal-services-v1-RoleService"></a>
+<a name="schemas-greyseal-services-v1-TaskService"></a>
 
-### RoleService
+### TaskService
+TaskService runs one-shot, role-named, schema-constrained model calls for
+other services (fox, blue-jay, sheep, loggerhead, sea-lion). The caller
+sends inputs and context, never prompts: each role&#39;s prompt and model
+alias live in grey-seal&#39;s role catalog (YAML today, Honeybee slugs later).
+
+RunTask is stateless. No conversation is created, nothing is stored and
+the input is never logged at info level. Every request goes through the
+LiteLLM gateway with the output schema as structured output, and the
+reply is validated against that schema before it is returned. A model
+failure or a reply that never validates ends the stream with an error;
+errors are never swallowed.
+
+| Method Name | Request Type | Response Type | Description |
+| ----------- | ------------ | ------------- | ------------|
+| RunTask | [RunTaskRequest](#schemas-greyseal-services-v1-RunTaskRequest) | [RunTaskEvent](#schemas-greyseal-services-v1-RunTaskEvent) stream | RunTask streams progress, then exactly one result_json, then complete. Errors: NOT_FOUND for an unknown role; INVALID_ARGUMENT for a missing or uncompilable schema or an empty input; PERMISSION_DENIED when the role does not allow the caller; UNIMPLEMENTED for images (no vision role yet); UNAVAILABLE when the gateway or model fails; INTERNAL when the model&#39;s replies never match the schema. |
+
+ 
+
+
+
+<a name="schemas_greyseal_v1_worktype-proto"></a>
+<p align="right"><a href="#top">Top</a></p>
+
+## schemas/greyseal/v1/worktype.proto
+
+
+
+<a name="schemas-greyseal-v1-WorkType"></a>
+
+### WorkType
+WorkType is a kind of work a conversation can be about, defined in yaml.
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| id | [string](#string) |  | id is the stable identifier stored on a conversation, e.g. &#34;design&#34;. |
+| label | [string](#string) |  | label is the display name offered in the welcome message. |
+| prompt | [string](#string) |  | prompt is what the assistant asks after this type is chosen. |
+| draft_kind | [string](#string) |  | draft_kind is set (discovery, design, tickets) when the type produces a draft the user can keep or retry; empty for plain chat types. |
+
+
+
+
+
+ 
+
+ 
+
+ 
+
+ 
+
+
+
+<a name="schemas_greyseal_v1_services_worktype-proto"></a>
+<p align="right"><a href="#top">Top</a></p>
+
+## schemas/greyseal/v1/services/worktype.proto
+
+
+
+<a name="schemas-greyseal-services-v1-ListWorkTypesRequest"></a>
+
+### ListWorkTypesRequest
+
+
+
+
+
+
+
+<a name="schemas-greyseal-services-v1-ListWorkTypesResponse"></a>
+
+### ListWorkTypesResponse
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| data | [schemas.greyseal.v1.WorkType](#schemas-greyseal-v1-WorkType) | repeated |  |
+
+
+
+
+
+ 
+
+ 
+
+ 
+
+
+<a name="schemas-greyseal-services-v1-WorkTypeService"></a>
+
+### WorkTypeService
 
 
 | Method Name | Request Type | Response Type | Description |
 | ----------- | ------------ | ------------- | ------------|
-| CreateRole | [CreateRoleRequest](#schemas-greyseal-services-v1-CreateRoleRequest) | [CreateRoleResponse](#schemas-greyseal-services-v1-CreateRoleResponse) |  |
-| GetRole | [GetRoleRequest](#schemas-greyseal-services-v1-GetRoleRequest) | [GetRoleResponse](#schemas-greyseal-services-v1-GetRoleResponse) |  |
-| ListRoles | [ListRolesRequest](#schemas-greyseal-services-v1-ListRolesRequest) | [ListRolesResponse](#schemas-greyseal-services-v1-ListRolesResponse) |  |
-| UpdateRole | [UpdateRoleRequest](#schemas-greyseal-services-v1-UpdateRoleRequest) | [UpdateRoleResponse](#schemas-greyseal-services-v1-UpdateRoleResponse) |  |
-| DeleteRole | [DeleteRoleRequest](#schemas-greyseal-services-v1-DeleteRoleRequest) | [DeleteRoleResponse](#schemas-greyseal-services-v1-DeleteRoleResponse) |  |
+| ListWorkTypes | [ListWorkTypesRequest](#schemas-greyseal-services-v1-ListWorkTypesRequest) | [ListWorkTypesResponse](#schemas-greyseal-services-v1-ListWorkTypesResponse) | ListWorkTypes returns the work types offered when starting a chat. |
 
  
 

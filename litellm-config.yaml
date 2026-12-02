@@ -15,6 +15,16 @@ model_list:
       model: ollama/qwen2.5-coder:7b
       api_base: http://ollama:11434
 
+  # TaskService's andre roles (lib/greyseal/task/defaults). Mirrors the
+  # production entry in narwhal's sites/joel.holmes.haus/config/litellm.
+  # ollama_chat/ is the provider LiteLLM maps response_format json_schema
+  # onto Ollama's format schema for. `ollama pull qwen3:4b-instruct` first
+  # (the non-thinking Qwen3 variant, so no <think> preamble in the JSON).
+  - model_name: andre-small
+    litellm_params:
+      model: ollama_chat/qwen3:4b-instruct
+      api_base: http://ollama:11434
+
 litellm_settings:
   drop_params: true
 

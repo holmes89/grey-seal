@@ -1,0 +1,76 @@
+syntax = "proto3";
+
+package schemas.greyseal.services.v1;
+
+// TaskService runs one-shot, role-named, schema-constrained model calls for
+// other services (fox, blue-jay, sheep, loggerhead, sea-lion). The caller
+// sends inputs and context, never prompts: each role's prompt and model
+// alias live in grey-seal's role catalog (YAML today, Honeybee slugs later).
+//
+// RunTask is stateless. No conversation is created, nothing is stored and
+// the input is never logged at info level. Every request goes through the
+// LiteLLM gateway with the output schema as structured output, and the
+// reply is validated against that schema before it is returned. A model
+// failure or a reply that never validates ends the stream with an error;
+// errors are never swallowed.
+service TaskService {
+  // RunTask streams progress, then exactly one result_json, then complete.
+  // Errors: NOT_FOUND for an unknown role; INVALID_ARGUMENT for a missing
+  // or uncompilable schema or an empty input; PERMISSION_DENIED when the
+  // role does not allow the caller; UNIMPLEMENTED for images (no vision
+  // role yet); UNAVAILABLE when the gateway or model fails; INTERNAL when
+  // the model's replies never match the schema.
+  rpc RunTask(RunTaskRequest) returns (stream RunTaskEvent) {}
+}
+
+message RunTaskRequest {
+  // role is the role's slug, e.g. "andre.briefing.compose".
+  string role = 1;
+  // caller names the calling service, e.g. "sealion"; roles may restrict it.
+  string caller = 2;
+  // input is the task's main material (a packet, a draft, an article).
+  string input = 3;
+  // context is labelled reference material (style guide, glossary...).
+  repeated TaskContextDoc context = 4;
+  // output_schema is a JSON Schema the reply must match. Empty uses the
+  // role's default schema; a role without one then fails INVALID_ARGUMENT.
+  string output_schema = 5;
+  // images are for vision roles only; none exist yet.
+  repeated bytes images = 6;
+  // idempotency_key identifies the caller's unit of work (for example
+  // "candidate:42"). RunTask stores nothing, so it is used for tracing and
+  // debug logs only; deduplication stays with the caller.
+  string idempotency_key = 7;
+}
+
+message TaskContextDoc {
+  string label = 1;
+  string text = 2;
+  string source_uuid = 3;
+}
+
+message RunTaskEvent {
+  oneof payload {
+    TaskProgress progress = 1;
+    // result_json is the validated reply, sent once.
+    string result_json = 2;
+    TaskComplete complete = 3;
+  }
+}
+
+message TaskProgress {
+  // stage: "calling_model" | "invalid_reply" (a retry follows).
+  string stage = 1;
+  string message = 2;
+  int32 attempt = 3;
+}
+
+message TaskComplete {
+  string role = 1;
+  // model is the LiteLLM alias the role named.
+  string model = 2;
+  int32 prompt_tokens = 3;
+  int32 completion_tokens = 4;
+  int64 duration_ms = 5;
+  int32 attempts = 6;
+}

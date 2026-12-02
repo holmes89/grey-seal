@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -192,11 +193,18 @@ func (r *SessionRunner) GetSessionStatus(ctx context.Context, sessionID string) 
 	return "terminated", outcome, nil
 }
 
+// failureMarker prefixes the lines entrypoint.sh prints when it stops a run
+// on purpose (a failed repo check, no commits). The last one seen becomes
+// the terminal event's Message, so the stream says why the run failed.
+const failureMarker = "aider-runner: "
+
 // StreamSession tails the container's combined stdout/stderr (Aider's own
 // progress output) line by line, then emits one final synthetic
 // session.status_terminated event once the container exits — mirroring the
 // terminal-signal shape the old Managed Agents adapter produced, so
-// consumers of AgentRunEvent don't need to change.
+// consumers of AgentRunEvent don't need to change. On a failed run the
+// terminal event's Message carries the entrypoint's reason (for example
+// "check failed: make test; branch not pushed") or the exit code.
 func (r *SessionRunner) StreamSession(ctx context.Context, sessionID string, stream func(agentsvc.AgentRunEvent) error) error {
 	logs, err := r.docker.ContainerLogs(ctx, sessionID, container.LogsOptions{
 		ShowStdout: true,
@@ -210,10 +218,14 @@ func (r *SessionRunner) StreamSession(ctx context.Context, sessionID string, str
 
 	scanner := bufio.NewScanner(logs)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	var reason string
 	for scanner.Scan() {
-		line := scanner.Text()
+		line := strings.TrimRight(scanner.Text(), "\r")
 		if line == "" {
 			continue
+		}
+		if i := strings.Index(line, failureMarker); i >= 0 {
+			reason = strings.TrimSpace(line[i+len(failureMarker):])
 		}
 		if err := stream(agentsvc.AgentRunEvent{Type: "agent.message", Message: line}); err != nil {
 			return err
@@ -224,11 +236,24 @@ func (r *SessionRunner) StreamSession(ctx context.Context, sessionID string, str
 	}
 
 	outcome := "failed"
-	if inspect, err := r.docker.ContainerInspect(ctx, sessionID); err == nil && inspect.State != nil && inspect.State.ExitCode == 0 {
-		outcome = "satisfied"
+	exitCode := -1
+	if inspect, err := r.docker.ContainerInspect(ctx, sessionID); err == nil && inspect.State != nil {
+		exitCode = inspect.State.ExitCode
+		if exitCode == 0 {
+			outcome = "satisfied"
+		}
 	}
 	r.markFinished(sessionID)
-	return stream(agentsvc.AgentRunEvent{Type: "session.status_terminated", Status: outcome})
+	terminal := agentsvc.AgentRunEvent{Type: "session.status_terminated", Status: outcome}
+	if outcome == "failed" {
+		switch {
+		case reason != "":
+			terminal.Message = reason
+		case exitCode > 0:
+			terminal.Message = fmt.Sprintf("aider runner exited with code %d", exitCode)
+		}
+	}
+	return stream(terminal)
 }
 
 func (r *SessionRunner) markFinished(containerID string) {
