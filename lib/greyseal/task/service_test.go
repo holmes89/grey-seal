@@ -199,6 +199,11 @@ func TestEmbeddedRoleSchemas(t *testing.T) {
 		{"sealion.candidate.summary", `{"summary":"` + strings.Repeat("x", 301) + `","keywords":["go"]}`, false},
 		{"sealion.candidate.summary", `{"summary":"ok","keywords":["a","b","c","d","e","f"]}`, false},
 		{"sealion.candidate.summary", `{"summary":"ok","keywords":[]}`, false},
+		{"loggerhead.week.narrative", `{"narrative":"A week spent on systems: I finished Thinking in Systems and shipped the week view."}`, true},
+		{"loggerhead.week.narrative", `{"narrative":""}`, false},
+		{"loggerhead.week.narrative", `{"narrative":"` + strings.Repeat("x", 801) + `"}`, false},
+		{"loggerhead.week.narrative", `{"narrative":"ok","title":"extra"}`, false},
+		{"loggerhead.week.narrative", `{}`, false},
 	}
 	for i, tc := range cases {
 		completer := mocks.NewMockCompleter(t)
@@ -209,7 +214,11 @@ func TestEmbeddedRoleSchemas(t *testing.T) {
 		}
 		completer.On("Complete", mock.Anything, mock.Anything).Return(&task.CompletionResult{Content: tc.reply}, nil).Times(calls)
 		svc := task.NewTaskService(roles, completer, zap.NewNop())
-		err := svc.RunTask(context.Background(), task.Request{Role: tc.role, Caller: "sealion", Input: "packet"}, func(task.Event) error { return nil })
+		caller := "sealion"
+		if strings.HasPrefix(tc.role, "loggerhead.") {
+			caller = "loggerhead"
+		}
+		err := svc.RunTask(context.Background(), task.Request{Role: tc.role, Caller: caller, Input: "packet"}, func(task.Event) error { return nil })
 		if tc.ok && err != nil {
 			t.Errorf("case %d (%s): want valid, got %v", i, tc.role, err)
 		}
