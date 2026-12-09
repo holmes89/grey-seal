@@ -20,23 +20,27 @@ func TestLoadRoles_EmbeddedDefaults(t *testing.T) {
 	roles, err := task.LoadRoles("")
 	require.NoError(t, err)
 
-	timeouts := map[string]time.Duration{
-		// Generous: these run in sea-lion's background jobs on a CPU-only
-		// host, where a 1B model's briefing took minutes in the live check.
-		"andre.briefing.compose":    10 * time.Minute,
-		"sealion.candidate.summary": 5 * time.Minute,
+	expected := map[string]struct {
+		timeout time.Duration
+		caller  string
+	}{
+		// Generous: these run in background work on a CPU-only host, where a
+		// 1B model's briefing took minutes in the live check.
+		"andre.briefing.compose":    {10 * time.Minute, "sealion"},
+		"sealion.candidate.summary": {5 * time.Minute, "sealion"},
+		"loggerhead.week.narrative": {10 * time.Minute, "loggerhead"},
 	}
-	for slug, timeout := range timeouts {
+	for slug, want := range expected {
 		role, ok := roles.Get(slug)
 		require.True(t, ok, slug)
 		assert.Equal(t, "andre-small", role.ModelAlias, slug)
-		assert.Equal(t, []string{"sealion"}, role.Callers, slug)
+		assert.Equal(t, []string{want.caller}, role.Callers, slug)
 		assert.NotEmpty(t, role.System, slug)
 		assert.NotEmpty(t, role.OutputSchema, slug)
-		assert.Equal(t, timeout, role.CallTimeout(), slug)
+		assert.Equal(t, want.timeout, role.CallTimeout(), slug)
 		assert.Equal(t, 2, role.MaxAttempts, slug)
 	}
-	assert.Len(t, roles.List(), 2)
+	assert.Len(t, roles.List(), 3)
 }
 
 func TestLoadRoles_OverlayReplacesAndAdds(t *testing.T) {
@@ -64,7 +68,7 @@ max_attempts: 1
 	role, ok = roles.Get("sheep.thesis")
 	require.True(t, ok)
 	assert.Equal(t, 1, role.MaxAttempts)
-	assert.Len(t, roles.List(), 3)
+	assert.Len(t, roles.List(), 4)
 }
 
 func TestLoadRoles_Rejects(t *testing.T) {
