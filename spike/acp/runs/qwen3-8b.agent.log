@@ -1,0 +1,66 @@
+timestamp=2026-12-11T21:07:16.280Z level=DEBUG run=30983a6f message="spawning process" command=/home/joel/.opencode/bin/opencode args="[\"serve\",\"--stdio\",\"--port\",\"0\"]" cwd=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt role=cli
+timestamp=2026-12-11T21:07:16.365Z level=INFO run=73546ba9 message="cli starting" version=2.2.7 channel=latest local=false args="[\"serve\",\"--stdio\",\"--port\",\"0\"]" role=cli
+timestamp=2026-12-11T21:07:16.655Z level=INFO run=73546ba9 message="watcher subscribe" path=/home/joel/.config/opencode type=directory ignores=6 http.span=55 role=server
+timestamp=2026-12-11T21:07:16.658Z level=INFO run=73546ba9 message="watcher subscribe" path=/etc type=entries ignores=0 http.span=58 role=server
+timestamp=2026-12-11T21:07:16.658Z level=INFO run=73546ba9 message="watcher started" path=/etc type=entries backend=node ignores=0 http.span=58 role=server
+timestamp=2026-12-11T21:07:16.659Z level=INFO run=73546ba9 message="watcher subscribe" path=/ type=entries ignores=0 http.span=59 role=server
+timestamp=2026-12-11T21:07:16.659Z level=INFO run=73546ba9 message="watcher started" path=/ type=entries backend=node ignores=0 http.span=59 role=server
+timestamp=2026-12-11T21:07:16.659Z level=INFO run=73546ba9 message="watcher subscribe" path=/tmp type=entries ignores=0 http.span=59 role=server
+timestamp=2026-12-11T21:07:16.660Z level=INFO run=73546ba9 message="watcher started" path=/tmp type=entries backend=node ignores=0 http.span=60 role=server
+timestamp=2026-12-11T21:07:16.660Z level=INFO run=73546ba9 message="watcher subscribe" path=/tmp/claude-1000 type=entries ignores=0 http.span=60 role=server
+timestamp=2026-12-11T21:07:16.661Z level=INFO run=73546ba9 message="watcher started" path=/tmp/claude-1000 type=entries backend=node ignores=0 http.span=61 role=server
+timestamp=2026-12-11T21:07:16.661Z level=INFO run=73546ba9 message="watcher subscribe" path=/tmp/claude-1000/s type=entries ignores=0 http.span=61 role=server
+timestamp=2026-12-11T21:07:16.661Z level=INFO run=73546ba9 message="watcher started" path=/tmp/claude-1000/s type=entries backend=node ignores=0 http.span=61 role=server
+timestamp=2026-12-11T21:07:16.661Z level=INFO run=73546ba9 message="watcher subscribe" path=/tmp/claude-1000/s/075377715059 type=entries ignores=0 http.span=61 role=server
+timestamp=2026-12-11T21:07:16.661Z level=INFO run=73546ba9 message="watcher started" path=/tmp/claude-1000/s/075377715059 type=entries backend=node ignores=0 http.span=61 role=server
+timestamp=2026-12-11T21:07:16.661Z level=INFO run=73546ba9 message="watcher subscribe" path=/tmp/claude-1000/s/075377715059/scratchpad type=entries ignores=0 http.span=61 role=server
+timestamp=2026-12-11T21:07:16.662Z level=INFO run=73546ba9 message="watcher started" path=/tmp/claude-1000/s/075377715059/scratchpad type=entries backend=node ignores=0 http.span=62 role=server
+timestamp=2026-12-11T21:07:16.662Z level=INFO run=73546ba9 message="watcher subscribe" path=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835 type=entries ignores=0 http.span=62 role=server
+timestamp=2026-12-11T21:07:16.662Z level=INFO run=73546ba9 message="watcher started" path=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835 type=entries backend=node ignores=0 http.span=62 role=server
+timestamp=2026-12-11T21:07:16.662Z level=INFO run=73546ba9 message="watcher subscribe" path=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt type=entries ignores=0 http.span=62 role=server
+timestamp=2026-12-11T21:07:16.663Z level=INFO run=73546ba9 message="watcher started" path=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt type=entries backend=node ignores=0 http.span=63 role=server
+timestamp=2026-12-11T21:07:16.663Z level=INFO run=73546ba9 message="watcher subscribe" path=/home/joel type=entries ignores=0 http.span=63 role=server
+timestamp=2026-12-11T21:07:16.663Z level=INFO run=73546ba9 message="watcher started" path=/home/joel type=entries backend=node ignores=0 http.span=63 role=server
+timestamp=2026-12-11T21:07:16.663Z level=INFO run=73546ba9 message="watcher subscribe" path=/home/joel/projects/wip/grey-seal/acp-spike/spike/acp/configs type=entries ignores=0 http.span=63 role=server
+timestamp=2026-12-11T21:07:16.663Z level=INFO run=73546ba9 message="watcher started" path=/home/joel/projects/wip/grey-seal/acp-spike/spike/acp/configs type=entries backend=node ignores=0 http.span=63 role=server
+timestamp=2026-12-11T21:07:16.671Z level=INFO run=73546ba9 message="watcher started" path=/home/joel/.config/opencode type=directory backend=inotify ignores=6 http.span=71 role=server
+timestamp=2026-12-11T21:07:16.686Z level=INFO run=73546ba9 message="location services booted" directory=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt workspaceID=undefined durationMs=86 http.span=86 role=server
+timestamp=2026-12-11T21:07:17.432Z level=INFO run=73546ba9 message="watcher subscribe" path=/home/joel/.config/opencode/AGENTS.md type=file ignores=0
+timestamp=2026-12-11T21:07:17.432Z level=INFO run=73546ba9 message="watcher started" path=/home/joel/.config/opencode/AGENTS.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-11T21:07:17.432Z level=INFO run=73546ba9 message="watcher subscribe" path=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt/AGENTS.md type=file ignores=0
+timestamp=2026-12-11T21:07:17.433Z level=INFO run=73546ba9 message="watcher started" path=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt/AGENTS.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-11T21:07:17.469Z level=INFO run=73546ba9 message="watcher subscribe" path=/home/joel/.claude/skills type=directory ignores=8
+timestamp=2026-12-11T21:07:17.477Z level=INFO run=73546ba9 message="watcher subscribe" path=/home/joel/.config/opencode/skill type=file ignores=0
+timestamp=2026-12-11T21:07:17.477Z level=INFO run=73546ba9 message="watcher started" path=/home/joel/.config/opencode/skill type=file backend=node ignores=0 role=server
+timestamp=2026-12-11T21:07:17.478Z level=INFO run=73546ba9 message="watcher subscribe" path=/home/joel/.config/opencode/skills type=file ignores=0
+timestamp=2026-12-11T21:07:17.478Z level=INFO run=73546ba9 message="watcher started" path=/home/joel/.config/opencode/skills type=file backend=node ignores=0 role=server
+timestamp=2026-12-11T21:07:17.500Z level=INFO run=73546ba9 message=event event.id=evt_266ee857c001B3LKNUrFCsrXrK event.created=1797023237500 event.type=provider.updated event.location.directory=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt event.location.workspaceID=undefined event.data={} http.span=900 role=server
+timestamp=2026-12-11T21:07:17.504Z level=INFO run=73546ba9 message=event event.id=evt_266ee8580001pI3rKSP8uipMxd event.created=1797023237504 event.type=model.updated event.location.directory=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt event.location.workspaceID=undefined event.data={} http.span=904 role=server
+timestamp=2026-12-11T21:07:17.543Z level=INFO run=73546ba9 message="watcher started" path=/home/joel/.claude/skills type=directory backend=inotify ignores=8 role=server
+timestamp=2026-12-11T21:07:17.564Z level=INFO run=73546ba9 message=event event.id=evt_266ee85bc0028ijnLrlvIIY7kc event.created=1797023237564 event.type=agent.updated event.location.directory=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt event.location.workspaceID=undefined event.data={} http.span=964 role=server
+timestamp=2026-12-11T21:07:17.565Z level=INFO run=73546ba9 message=event event.id=evt_266ee85bd001NqhkFabvRPshuV event.created=1797023237565 event.type=command.updated event.location.directory=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt event.location.workspaceID=undefined event.data={} http.span=965 role=server
+timestamp=2026-12-11T21:07:17.576Z level=INFO run=73546ba9 message="watcher subscribe" path=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/repo/.git/worktrees/wt/HEAD type=file ignores=0 http.span=976 role=server
+timestamp=2026-12-11T21:07:17.576Z level=INFO run=73546ba9 message="watcher started" path=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/repo/.git/worktrees/wt/HEAD type=file backend=node ignores=0 http.span=976 role=server
+timestamp=2026-12-11T21:07:17.666Z level=INFO run=73546ba9 message="mcp connected" server=spike tools=1 http.span=1066 role=server server=spike directory=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt connectionID=f82e3de6-86a9-4291-b1a2-5d5d299e5130
+timestamp=2026-12-11T21:14:48.254Z level=INFO run=73546ba9 message="watcher stopped" path=/home/joel/.claude/skills type=directory role=server
+timestamp=2026-12-11T21:14:48.263Z level=INFO run=73546ba9 message="watcher subscribe" path=/home/joel/.claude/skills type=directory ignores=8
+timestamp=2026-12-11T21:14:48.351Z level=INFO run=73546ba9 message="watcher started" path=/home/joel/.claude/skills type=directory backend=inotify ignores=8 role=server
+timestamp=2026-12-11T21:22:40.634Z level=INFO run=73546ba9 message="Sent HTTP response" http.span=924042 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-11T21:22:40.634Z level=INFO run=73546ba9 message="watcher stopped" path=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/repo/.git/worktrees/wt/HEAD type=file http.span=924034 role=server
+timestamp=2026-12-11T21:22:40.678Z level=INFO run=73546ba9 message="watcher stopped" path=/home/joel/.config/opencode/skill type=file role=server
+timestamp=2026-12-11T21:22:40.678Z level=INFO run=73546ba9 message="watcher stopped" path=/home/joel/.config/opencode/skills type=file role=server
+timestamp=2026-12-11T21:22:40.680Z level=INFO run=73546ba9 message="watcher stopped" path=/home/joel/.claude/skills type=directory role=server
+timestamp=2026-12-11T21:22:40.684Z level=INFO run=73546ba9 message="watcher stopped" path=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt/AGENTS.md type=file role=server
+timestamp=2026-12-11T21:22:40.684Z level=INFO run=73546ba9 message="watcher stopped" path=/home/joel/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-11T21:22:40.705Z level=INFO run=73546ba9 message="watcher stopped" path=/etc type=entries http.span=924105 role=server
+timestamp=2026-12-11T21:22:40.705Z level=INFO run=73546ba9 message="watcher stopped" path=/ type=entries http.span=924105 role=server
+timestamp=2026-12-11T21:22:40.705Z level=INFO run=73546ba9 message="watcher stopped" path=/tmp type=entries http.span=924105 role=server
+timestamp=2026-12-11T21:22:40.705Z level=INFO run=73546ba9 message="watcher stopped" path=/tmp/claude-1000 type=entries http.span=924105 role=server
+timestamp=2026-12-11T21:22:40.705Z level=INFO run=73546ba9 message="watcher stopped" path=/tmp/claude-1000/s type=entries http.span=924105 role=server
+timestamp=2026-12-11T21:22:40.705Z level=INFO run=73546ba9 message="watcher stopped" path=/tmp/claude-1000/s/075377715059 type=entries http.span=924105 role=server
+timestamp=2026-12-11T21:22:40.705Z level=INFO run=73546ba9 message="watcher stopped" path=/tmp/claude-1000/s/075377715059/scratchpad type=entries http.span=924105 role=server
+timestamp=2026-12-11T21:22:40.705Z level=INFO run=73546ba9 message="watcher stopped" path=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835 type=entries http.span=924105 role=server
+timestamp=2026-12-11T21:22:40.706Z level=INFO run=73546ba9 message="watcher stopped" path=/tmp/claude-1000/s/075377715059/scratchpad/acp-spike-2057518835/wt type=entries http.span=924106 role=server
+timestamp=2026-12-11T21:22:40.706Z level=INFO run=73546ba9 message="watcher stopped" path=/home/joel type=entries http.span=924106 role=server
+timestamp=2026-12-11T21:22:40.706Z level=INFO run=73546ba9 message="watcher stopped" path=/home/joel/projects/wip/grey-seal/acp-spike/spike/acp/configs type=entries http.span=924106 role=server
+timestamp=2026-12-11T21:22:40.708Z level=INFO run=73546ba9 message="watcher stopped" path=/home/joel/.config/opencode type=directory http.span=924108 role=server
