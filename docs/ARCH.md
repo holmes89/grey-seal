@@ -253,6 +253,17 @@ Consumes the `v1.Resource` Kafka topic via `archaea/kafka.Consumer`. For each re
 
 Requires `KAFKA_BROKERS` and `DATABASE_URL` environment variables.
 
+### Agent workbench image (`docker/greyseal-agent/`)
+
+The workbench (`design-agent-workbench`) runs every coding agent in one image, `greyseal-agent:<version>`. It carries Go, Node, git, ripgrep, jq, the GitHub CLI, and OpenCode verified by SHA-256. It is built with the host's user ID, group ID, name and home path, so files written in a run's checkout keep host ownership. All pins live in `docker/greyseal-agent/versions.env`, are passed as build args and become image labels (`io.greyseal.agent.*`).
+
+OpenCode never routes file or shell I/O through ACP `fs/*` or `terminal/*` (`acp-opencode-spike`), so its tools can reach the whole filesystem and the container is the boundary. Inside the image:
+
+- **Baked config.** `/etc/greyseal-agent/opencode.json`, loaded through `OPENCODE_CONFIG`, sets `permission: {edit: ask, bash: ask, webfetch: deny}`. That makes OpenCode send `session/request_permission` for every edit and command.
+- **Rule order.** OpenCode 2.2.7 orders rules global config → `OPENCODE_CONFIG` → project, and the last match wins. The image sets `OPENCODE_DISABLE_PROJECT_CONFIG=1`, so neither the run's rendered config (mounted as the global config) nor a repo's `opencode.json` can loosen the baked rules.
+- **No root.** The image has no setuid or setgid binaries.
+- **No `no-new-privileges`.** The snap Docker on holmes-server refuses any container started with `--security-opt no-new-privileges` (`exec: operation not permitted`), so the sandbox does not depend on it.
+
 ## Repository Layer (`lib/repo/`)
 
 All repositories embed `*Conn`, which holds a `*sql.DB`. SQL is built with `Masterminds/squirrel` using the `$N` placeholder format. PostgreSQL arrays (`TEXT[]`) are handled with `lib/pq.Array`. Timestamps are stored as `TIMESTAMP WITH TIME ZONE`.

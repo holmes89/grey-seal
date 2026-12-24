@@ -93,6 +93,25 @@ go build -o worker ./cmd/worker/main.go
 
 Docker images use a multi-stage `scratch`-based build for minimal image size.
 
+### Agent image
+
+`greyseal-agent` is the sandbox image for workbench agent runs. It holds Go, Node, git, ripgrep, jq, the GitHub CLI and OpenCode. The pins and checksums are in `docker/greyseal-agent/versions.env`; the OpenCode config baked into the image sets `permission: {edit: ask, bash: ask, webfetch: deny}`.
+
+```sh
+make agent-image          # builds greyseal-agent:<AGENT_IMAGE_VERSION> as your user (id -u / id -g / $HOME)
+make agent-image-smoke    # tool versions, user, labels, and the resolved OpenCode permissions; no network, no model
+```
+
+To try it by hand in a throwaway checkout (no model is configured, so this only shows the tools and the sandbox):
+
+```sh
+docker run --rm -it --network none --read-only --tmpfs /tmp:rw,size=256m --cap-drop ALL \
+  -e XDG_DATA_HOME=/tmp/data -e XDG_STATE_HOME=/tmp/state -e XDG_CACHE_HOME=/tmp/cache \
+  -v "$PWD:$PWD" -w "$PWD" greyseal-agent:0.1.0 bash
+```
+
+Set `CONTAINER_RUNTIME=podman` to build with Podman.
+
 ## Protobuf / Connect-RPC
 
 Schemas live in `schemas/greyseal/v1/`. Generated Go code is committed under `lib/schemas/`. Regenerate with:
