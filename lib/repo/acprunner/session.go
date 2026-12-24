@@ -1,10 +1,12 @@
 package acprunner
 
 import (
+	"encoding/json"
 	"strings"
 	"sync"
 
 	agentsvc "github.com/holmes89/grey-seal/lib/greyseal/agent"
+	"github.com/holmes89/grey-seal/lib/greyseal/agent/guard"
 )
 
 // session is one run's state: events relayed so far, the message being
@@ -19,6 +21,9 @@ type session struct {
 	changed       chan struct{} // closed and replaced on every change
 	usage         Usage
 	refusals      int
+	rejected      map[string]bool // tool calls this client rejected
+	trip          *guard.Trip     // set when the loop guard stopped the run
+	cancel        func()          // sends session/cancel; set after session/new
 
 	msg   strings.Builder
 	msgID string
@@ -27,10 +32,12 @@ type session struct {
 
 type toolState struct {
 	kind, title, status string
+	input               []byte // first non-empty rawInput, as hashed
+	hashed, failed      bool
 }
 
 func newSession() *session {
-	return &session{status: "running", changed: make(chan struct{}), tools: map[string]*toolState{}}
+	return &session{status: "running", changed: make(chan struct{}), tools: map[string]*toolState{}, rejected: map[string]bool{}}
 }
 
 // notifyLocked wakes StreamSession; s.mu must be held.
@@ -142,4 +149,62 @@ func (s *session) finish(stop, acpStop string) {
 	s.stopReason = stop
 	s.acpStopReason = acpStop
 	s.notifyLocked()
+}
+
+// guardStep records what a tool_call_update means for the loop guard and
+// returns what to feed it: the call's kind and input, whether to hash it now
+// (its first update carrying rawInput) and whether it newly failed (status
+// failed, or a non-zero exit). Calls this client rejected are not failed
+// attempts: the policy stopped them.
+func (s *session) guardStep(id string, rawInput json.RawMessage, status string, exit *int) (kind string, input json.RawMessage, hash, failed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tools[id]
+	if !ok {
+		t = &toolState{}
+		s.tools[id] = t
+	}
+	if !t.hashed && !guard.IsEmptyInput(rawInput) {
+		t.hashed = true
+		t.input = append([]byte(nil), rawInput...)
+		hash = true
+	}
+	if !t.failed && !s.rejected[id] && (status == "failed" || (exit != nil && *exit != 0)) {
+		t.failed = true
+		failed = true
+	}
+	return t.kind, t.input, hash, failed
+}
+
+// tripGuard records the first guard trip as an agent.guard event and returns
+// the cancel func to call, or nil when the run already tripped.
+func (s *session) tripGuard(t guard.Trip) func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.trip != nil {
+		return nil
+	}
+	s.trip = &t
+	s.flushLocked()
+	s.events = append(s.events, agentsvc.AgentRunEvent{Type: agentsvc.EventGuard, Message: t.Message()})
+	s.notifyLocked()
+	return s.cancel
+}
+
+func (s *session) tripped() *guard.Trip {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.trip
+}
+
+func (s *session) setCancel(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancel = f
+}
+
+func (s *session) markRejected(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejected[id] = true
 }
