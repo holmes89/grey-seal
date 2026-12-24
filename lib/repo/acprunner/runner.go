@@ -1,0 +1,381 @@
+// Package acprunner implements agent.SessionRunner for ACP (Agent Client
+// Protocol) agents: provider "acp:<agent>", with "acp:opencode" first.
+//
+// A Launcher starts the agent with its stdio attached (inside the run's
+// sandbox). The runner then sends initialize, session/new (cwd = the
+// checkout, the configured MCP servers such as Remora) and session/prompt
+// with the brief, relays session/update notifications as AgentRunEvents,
+// answers permission requests from the Policy, and serves fs/* and
+// terminal/* inside the checkout. The run ends on the prompt's stop reason.
+//
+// Update mapping and stop handling follow the GREY-37 spike
+// (acp-opencode-spike): OpenCode never calls fs/* or terminal/*, asks for
+// permission only when its config says "ask", and cancels the turn after a
+// reject, which the runner records as a policy stop.
+package acprunner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+
+	agentsvc "github.com/holmes89/grey-seal/lib/greyseal/agent"
+)
+
+// ProviderPrefix selects this runner: provider "acp:<agent>".
+const ProviderPrefix = "acp:"
+
+const (
+	defaultRunTimeout      = 60 * time.Minute
+	defaultHandshakeTime   = 2 * time.Minute
+	defaultCancelGrace     = 30 * time.Second
+	defaultTerminalTimeout = 5 * time.Minute
+	streamPollInterval     = time.Second
+)
+
+// MCPServer is a remote MCP server handed to the agent at session/new.
+// Header values are secrets: they go to the agent over stdio and are never
+// logged or written anywhere.
+type MCPServer struct {
+	Name    string
+	URL     string
+	Headers map[string]string
+}
+
+// Usage is the agent's last usage_update for the run.
+type Usage struct {
+	Used, Size   int64
+	CostAmount   float64
+	CostCurrency string
+}
+
+var _ agentsvc.SessionRunner = (*SessionRunner)(nil)
+
+// SessionRunner drives ACP agent runs.
+type SessionRunner struct {
+	launcher Launcher
+	policy   Policy
+	agents   map[string]bool
+	mcp      []MCPServer
+	logger   *zap.Logger
+
+	runTimeout      time.Duration
+	handshakeTime   time.Duration
+	cancelGrace     time.Duration
+	terminalTimeout time.Duration
+
+	mu       sync.Mutex
+	sessions map[string]*session
+}
+
+// Option configures a SessionRunner.
+type Option func(*SessionRunner)
+
+// WithPolicy sets the policy consulted for permissions, writes and
+// commands. The default is AllowAll.
+func WithPolicy(p Policy) Option { return func(r *SessionRunner) { r.policy = p } }
+
+// WithMCPServers sets the MCP servers passed at session/new (Remora).
+func WithMCPServers(servers ...MCPServer) Option {
+	return func(r *SessionRunner) { r.mcp = append([]MCPServer(nil), servers...) }
+}
+
+// WithAgents sets the agent names accepted after "acp:". The default is
+// "opencode".
+func WithAgents(names ...string) Option {
+	return func(r *SessionRunner) {
+		r.agents = map[string]bool{}
+		for _, n := range names {
+			r.agents[n] = true
+		}
+	}
+}
+
+// WithTimeouts overrides the whole-run limit, the limit on initialize plus
+// session/new, and how long a cancelled prompt gets to return.
+func WithTimeouts(run, handshake, cancelGrace time.Duration) Option {
+	return func(r *SessionRunner) { r.runTimeout, r.handshakeTime, r.cancelGrace = run, handshake, cancelGrace }
+}
+
+// NewSessionRunner builds a runner that starts agents with launcher.
+func NewSessionRunner(launcher Launcher, logger *zap.Logger, opts ...Option) *SessionRunner {
+	r := &SessionRunner{
+		launcher:        launcher,
+		policy:          AllowAll{},
+		agents:          map[string]bool{"opencode": true},
+		logger:          logger,
+		runTimeout:      defaultRunTimeout,
+		handshakeTime:   defaultHandshakeTime,
+		cancelGrace:     defaultCancelGrace,
+		terminalTimeout: defaultTerminalTimeout,
+		sessions:        map[string]*session{},
+	}
+	for _, o := range opts {
+		o(r)
+	}
+	return r
+}
+
+// StartSession validates the provider, starts the run in the background and
+// returns the runner's session ID at once.
+func (r *SessionRunner) StartSession(_ context.Context, req agentsvc.RunAgentTaskRequest) (string, error) {
+	agent, ok := strings.CutPrefix(req.Provider, ProviderPrefix)
+	if !ok || !r.agents[agent] {
+		return "", fmt.Errorf("acprunner: unsupported provider %q (agents: %s)", req.Provider, strings.Join(r.agentNames(), ", "))
+	}
+	if strings.TrimSpace(req.TaskDescription) == "" {
+		return "", fmt.Errorf("acprunner: task_description (the brief) is required")
+	}
+	id := uuid.New().String()
+	s := newSession()
+	r.mu.Lock()
+	r.sessions[id] = s
+	r.mu.Unlock()
+
+	r.logger.Info("acp run starting", zap.String("session_id", id), zap.String("agent", agent))
+	go r.run(id, agent, s, req)
+	return id, nil
+}
+
+func (r *SessionRunner) agentNames() []string {
+	names := make([]string, 0, len(r.agents))
+	for n := range r.agents {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (r *SessionRunner) session(id string) (*session, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.sessions[id]
+	if !ok {
+		return nil, fmt.Errorf("acprunner: unknown session %q", id)
+	}
+	return s, nil
+}
+
+// GetSessionStatus returns "running" or "terminated". The outcome is
+// "failed" for a run that stopped with an error and "" otherwise; the stop
+// reason itself is on StopReason and on the final event.
+func (r *SessionRunner) GetSessionStatus(_ context.Context, sessionID string) (string, string, error) {
+	s, err := r.session(sessionID)
+	if err != nil {
+		return "", "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.status == "terminated" && s.stopReason == agentsvc.StopReasonError {
+		return s.status, "failed", nil
+	}
+	return s.status, "", nil
+}
+
+// StopReason returns the run's stop reason (agent.StopReason*), "" while it
+// is running.
+func (r *SessionRunner) StopReason(sessionID string) (string, error) {
+	s, err := r.session(sessionID)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopReason, nil
+}
+
+// Usage returns the last usage_update the agent sent.
+func (r *SessionRunner) Usage(sessionID string) (Usage, error) {
+	s, err := r.session(sessionID)
+	if err != nil {
+		return Usage{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.usage, nil
+}
+
+// StreamSession replays the run's events, tails new ones, and ends with
+// session.status_terminated carrying the stop reason.
+func (r *SessionRunner) StreamSession(ctx context.Context, sessionID string, stream func(agentsvc.AgentRunEvent) error) error {
+	s, err := r.session(sessionID)
+	if err != nil {
+		return err
+	}
+	cursor := 0
+	for {
+		s.mu.Lock()
+		pending := append([]agentsvc.AgentRunEvent(nil), s.events[cursor:]...)
+		cursor = len(s.events)
+		terminated, stop, acpStop, changed := s.status == "terminated", s.stopReason, s.acpStopReason, s.changed
+		s.mu.Unlock()
+
+		for _, e := range pending {
+			if err := stream(e); err != nil {
+				return err
+			}
+		}
+		if terminated {
+			return stream(agentsvc.AgentRunEvent{Type: agentsvc.EventTerminated, Status: stop, Message: acpStop})
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-changed:
+		case <-time.After(streamPollInterval):
+		}
+	}
+}
+
+// run drives one session from launch to stop reason.
+func (r *SessionRunner) run(id, agent string, s *session, req agentsvc.RunAgentTaskRequest) {
+	ctx, cancel := context.WithTimeout(context.Background(), r.runTimeout)
+	defer cancel()
+
+	stop, acpStop, err := r.drive(ctx, id, agent, s, req)
+	if err != nil {
+		r.logger.Error("acp run failed", zap.String("session_id", id), zap.String("stop_reason", stop), zap.Error(err))
+		s.emit(agentsvc.AgentRunEvent{Type: agentsvc.EventMessage, Message: "run failed: " + err.Error(), Status: "error"})
+	}
+	s.finish(stop, acpStop)
+	r.logger.Info("acp run finished", zap.String("session_id", id), zap.String("stop_reason", stop), zap.String("acp_stop_reason", acpStop))
+}
+
+func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session, req agentsvc.RunAgentTaskRequest) (stop, acpStop string, err error) {
+	proc, err := r.launcher.Launch(ctx, LaunchSpec{RunID: id, Agent: agent, Request: req})
+	if err != nil {
+		return agentsvc.StopReasonError, "", fmt.Errorf("launch %s: %w", agent, err)
+	}
+	defer func() {
+		if proc.Stop != nil {
+			if serr := proc.Stop(); serr != nil {
+				r.logger.Warn("acp run: stopping the agent", zap.String("session_id", id), zap.Error(serr))
+			}
+		}
+	}()
+
+	var terms *terminals
+	if proc.Command != nil {
+		terms = newTerminals(proc.Command, r.terminalTimeout)
+		defer terms.closeAll()
+	}
+	c, err := newClient(s, r.policy, proc.Checkout, terms, r.logger)
+	if err != nil {
+		return agentsvc.StopReasonError, "", err
+	}
+	conn := acp.NewClientSideConnection(c, proc.Stdin, proc.Stdout)
+	// The SDK logs through slog's default logger; its records can carry
+	// message payloads, so they are dropped. The runner logs what matters.
+	conn.SetLogger(slog.New(slog.DiscardHandler))
+
+	hctx, hcancel := context.WithTimeout(ctx, r.handshakeTime)
+	defer hcancel()
+	if _, err := conn.Initialize(hctx, acp.InitializeRequest{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+		ClientCapabilities: acp.ClientCapabilities{
+			Fs:       acp.FileSystemCapabilities{ReadTextFile: true, WriteTextFile: true},
+			Terminal: terms != nil,
+		},
+	}); err != nil {
+		return failStop(err, ctx, hctx), "", fmt.Errorf("initialize: %w", err)
+	}
+	sess, err := conn.NewSession(hctx, acp.NewSessionRequest{Cwd: c.root, McpServers: r.mcpServers()})
+	if err != nil {
+		return failStop(err, ctx, hctx), "", fmt.Errorf("session/new: %w", err)
+	}
+	s.setACPSession(string(sess.SessionId))
+
+	resp, err := r.prompt(ctx, conn, sess.SessionId, req.TaskDescription)
+	s.flushMessage()
+	if err != nil {
+		return failStop(err, ctx), "", fmt.Errorf("session/prompt: %w", err)
+	}
+	acpStop = string(resp.StopReason)
+	switch resp.StopReason {
+	case acp.StopReasonEndTurn:
+		s.emit(agentsvc.AgentRunEvent{Type: agentsvc.EventIdle, Status: "idle"})
+		return agentsvc.StopReasonFinished, acpStop, nil
+	case acp.StopReasonCancelled:
+		switch {
+		case ctx.Err() != nil:
+			return agentsvc.StopReasonTimeout, acpStop, nil
+		case s.wasRefused():
+			return agentsvc.StopReasonPolicy, acpStop, nil
+		default:
+			return agentsvc.StopReasonCancelled, acpStop, nil
+		}
+	default: // max_tokens, max_turn_requests, refusal
+		return agentsvc.StopReasonError, acpStop, fmt.Errorf("agent stopped: %s", acpStop)
+	}
+}
+
+// prompt sends the brief and waits for the stop reason. When the run's
+// deadline passes it sends session/cancel and gives the agent cancelGrace
+// to end the turn.
+func (r *SessionRunner) prompt(ctx context.Context, conn *acp.ClientSideConnection, sid acp.SessionId, brief string) (acp.PromptResponse, error) {
+	pctx, pcancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer pcancel()
+	type result struct {
+		resp acp.PromptResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := conn.Prompt(pctx, acp.PromptRequest{SessionId: sid, Prompt: []acp.ContentBlock{acp.TextBlock(brief)}})
+		done <- result{resp, err}
+	}()
+	select {
+	case res := <-done:
+		return res.resp, res.err
+	case <-ctx.Done():
+	}
+	cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), r.cancelGrace)
+	defer ccancel()
+	_ = conn.Cancel(cctx, acp.CancelNotification{SessionId: sid}) //nolint:errcheck // best effort; the grace timer below bounds the wait
+	select {
+	case res := <-done:
+		return res.resp, res.err
+	case <-cctx.Done():
+		return acp.PromptResponse{}, ctx.Err()
+	}
+}
+
+func (r *SessionRunner) mcpServers() []acp.McpServer {
+	out := make([]acp.McpServer, 0, len(r.mcp))
+	for _, m := range r.mcp {
+		headers := make([]acp.HttpHeader, 0, len(m.Headers))
+		names := make([]string, 0, len(m.Headers))
+		for k := range m.Headers {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		for _, k := range names {
+			headers = append(headers, acp.HttpHeader{Name: k, Value: m.Headers[k]})
+		}
+		out = append(out, acp.McpServer{Http: &acp.McpServerHttpInline{Name: m.Name, Url: m.URL, Headers: headers, Type: "http"}})
+	}
+	return out
+}
+
+// failStop classifies a failed call: timeout when any of the contexts it
+// ran under had expired, error otherwise.
+func failStop(err error, ctxs ...context.Context) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return agentsvc.StopReasonTimeout
+	}
+	for _, c := range ctxs {
+		if c.Err() != nil {
+			return agentsvc.StopReasonTimeout
+		}
+	}
+	return agentsvc.StopReasonError
+}
