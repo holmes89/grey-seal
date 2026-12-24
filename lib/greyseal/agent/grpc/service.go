@@ -2,8 +2,12 @@ package grpc
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 
 	entity "github.com/holmes89/grey-seal/lib/greyseal/agent"
 	services "github.com/holmes89/grey-seal/lib/schemas/greyseal/v1/services"
@@ -29,6 +33,8 @@ func (h *AgentHandler) RunAgentTask(ctx context.Context, req *connect.Request[se
 		Rubric:          req.Msg.GetRubric(),
 		ProjectUUID:     req.Msg.GetProjectUuid(),
 		PushBranchHint:  req.Msg.GetPushBranch(),
+		TicketUUID:      req.Msg.GetTicketUuid(),
+		Model:           req.Msg.GetModel(),
 	})
 	if err != nil {
 		return nil, err
@@ -64,4 +70,67 @@ func (h *AgentHandler) StreamAgentRun(ctx context.Context, req *connect.Request[
 			Status:  event.Status,
 		})
 	})
+}
+
+// SteerAgentRun sends a running run's agent another prompt.
+func (h *AgentHandler) SteerAgentRun(ctx context.Context, req *connect.Request[services.SteerAgentRunRequest]) (*connect.Response[services.SteerAgentRunResponse], error) {
+	if err := validRunUUID(req.Msg.GetRunUuid()); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.Msg.GetMessage()) == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("message is required"))
+	}
+	run, err := h.svc.SteerAgentRun(ctx, req.Msg.GetRunUuid(), req.Msg.GetMessage())
+	if err != nil {
+		return nil, controlError(err)
+	}
+	return connect.NewResponse(&services.SteerAgentRunResponse{Data: run}), nil
+}
+
+// CancelAgentRun stops a running run, recording the reason.
+func (h *AgentHandler) CancelAgentRun(ctx context.Context, req *connect.Request[services.CancelAgentRunRequest]) (*connect.Response[services.CancelAgentRunResponse], error) {
+	if err := validRunUUID(req.Msg.GetRunUuid()); err != nil {
+		return nil, err
+	}
+	run, err := h.svc.CancelAgentRun(ctx, req.Msg.GetRunUuid(), req.Msg.GetReason())
+	if err != nil {
+		return nil, controlError(err)
+	}
+	return connect.NewResponse(&services.CancelAgentRunResponse{Data: run}), nil
+}
+
+// GetAgentRunHandoff returns a run's handoff and its status.
+func (h *AgentHandler) GetAgentRunHandoff(ctx context.Context, req *connect.Request[services.GetAgentRunHandoffRequest]) (*connect.Response[services.GetAgentRunHandoffResponse], error) {
+	if err := validRunUUID(req.Msg.GetRunUuid()); err != nil {
+		return nil, err
+	}
+	run, err := h.svc.GetAgentRunHandoff(ctx, req.Msg.GetRunUuid())
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&services.GetAgentRunHandoffResponse{
+		RunUuid:       run.GetUuid(),
+		Handoff:       run.GetHandoff(),
+		HandoffStatus: run.GetHandoffStatus(),
+	}), nil
+}
+
+func validRunUUID(id string) error {
+	if _, err := uuid.Parse(id); err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("run_uuid %q is not a UUID", id))
+	}
+	return nil
+}
+
+// controlError maps the service's steer and cancel errors to status codes.
+func controlError(err error) error {
+	switch {
+	case errors.Is(err, entity.ErrRunFinished):
+		return connect.NewError(connect.CodeFailedPrecondition, err)
+	case errors.Is(err, entity.ErrControlUnsupported):
+		return connect.NewError(connect.CodeUnimplemented, err)
+	case errors.Is(err, entity.ErrInvalidRequest):
+		return connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	return err
 }

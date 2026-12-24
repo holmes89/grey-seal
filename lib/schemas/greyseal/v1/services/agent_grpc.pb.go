@@ -19,10 +19,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AgentService_RunAgentTask_FullMethodName   = "/schemas.greyseal.services.v1.AgentService/RunAgentTask"
-	AgentService_GetAgentRun_FullMethodName    = "/schemas.greyseal.services.v1.AgentService/GetAgentRun"
-	AgentService_ListAgentRuns_FullMethodName  = "/schemas.greyseal.services.v1.AgentService/ListAgentRuns"
-	AgentService_StreamAgentRun_FullMethodName = "/schemas.greyseal.services.v1.AgentService/StreamAgentRun"
+	AgentService_RunAgentTask_FullMethodName       = "/schemas.greyseal.services.v1.AgentService/RunAgentTask"
+	AgentService_GetAgentRun_FullMethodName        = "/schemas.greyseal.services.v1.AgentService/GetAgentRun"
+	AgentService_ListAgentRuns_FullMethodName      = "/schemas.greyseal.services.v1.AgentService/ListAgentRuns"
+	AgentService_StreamAgentRun_FullMethodName     = "/schemas.greyseal.services.v1.AgentService/StreamAgentRun"
+	AgentService_SteerAgentRun_FullMethodName      = "/schemas.greyseal.services.v1.AgentService/SteerAgentRun"
+	AgentService_CancelAgentRun_FullMethodName     = "/schemas.greyseal.services.v1.AgentService/CancelAgentRun"
+	AgentService_GetAgentRunHandoff_FullMethodName = "/schemas.greyseal.services.v1.AgentService/GetAgentRunHandoff"
 )
 
 // AgentServiceClient is the client API for AgentService service.
@@ -40,6 +43,17 @@ type AgentServiceClient interface {
 	// StreamAgentRun streams events for a run as they occur, until the run
 	// reaches a terminal status.
 	StreamAgentRun(ctx context.Context, in *StreamAgentRunRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[AgentRunEvent], error)
+	// SteerAgentRun sends the running agent another prompt. The turn in
+	// progress is cancelled and the agent continues with the message. Fails
+	// with FAILED_PRECONDITION once the run has finished, and UNIMPLEMENTED
+	// for providers that can't be steered (only "acp:<agent>" can).
+	SteerAgentRun(ctx context.Context, in *SteerAgentRunRequest, opts ...grpc.CallOption) (*SteerAgentRunResponse, error)
+	// CancelAgentRun stops a running run and records the reason as its
+	// stop_detail; the run ends with stop_reason "cancelled". Fails with
+	// FAILED_PRECONDITION once the run has finished.
+	CancelAgentRun(ctx context.Context, in *CancelAgentRunRequest, opts ...grpc.CallOption) (*CancelAgentRunResponse, error)
+	// GetAgentRunHandoff returns the run's handoff and its status.
+	GetAgentRunHandoff(ctx context.Context, in *GetAgentRunHandoffRequest, opts ...grpc.CallOption) (*GetAgentRunHandoffResponse, error)
 }
 
 type agentServiceClient struct {
@@ -99,6 +113,36 @@ func (c *agentServiceClient) StreamAgentRun(ctx context.Context, in *StreamAgent
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AgentService_StreamAgentRunClient = grpc.ServerStreamingClient[AgentRunEvent]
 
+func (c *agentServiceClient) SteerAgentRun(ctx context.Context, in *SteerAgentRunRequest, opts ...grpc.CallOption) (*SteerAgentRunResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SteerAgentRunResponse)
+	err := c.cc.Invoke(ctx, AgentService_SteerAgentRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentServiceClient) CancelAgentRun(ctx context.Context, in *CancelAgentRunRequest, opts ...grpc.CallOption) (*CancelAgentRunResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelAgentRunResponse)
+	err := c.cc.Invoke(ctx, AgentService_CancelAgentRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *agentServiceClient) GetAgentRunHandoff(ctx context.Context, in *GetAgentRunHandoffRequest, opts ...grpc.CallOption) (*GetAgentRunHandoffResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAgentRunHandoffResponse)
+	err := c.cc.Invoke(ctx, AgentService_GetAgentRunHandoff_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AgentServiceServer is the server API for AgentService service.
 // All implementations must embed UnimplementedAgentServiceServer
 // for forward compatibility.
@@ -114,6 +158,17 @@ type AgentServiceServer interface {
 	// StreamAgentRun streams events for a run as they occur, until the run
 	// reaches a terminal status.
 	StreamAgentRun(*StreamAgentRunRequest, grpc.ServerStreamingServer[AgentRunEvent]) error
+	// SteerAgentRun sends the running agent another prompt. The turn in
+	// progress is cancelled and the agent continues with the message. Fails
+	// with FAILED_PRECONDITION once the run has finished, and UNIMPLEMENTED
+	// for providers that can't be steered (only "acp:<agent>" can).
+	SteerAgentRun(context.Context, *SteerAgentRunRequest) (*SteerAgentRunResponse, error)
+	// CancelAgentRun stops a running run and records the reason as its
+	// stop_detail; the run ends with stop_reason "cancelled". Fails with
+	// FAILED_PRECONDITION once the run has finished.
+	CancelAgentRun(context.Context, *CancelAgentRunRequest) (*CancelAgentRunResponse, error)
+	// GetAgentRunHandoff returns the run's handoff and its status.
+	GetAgentRunHandoff(context.Context, *GetAgentRunHandoffRequest) (*GetAgentRunHandoffResponse, error)
 	mustEmbedUnimplementedAgentServiceServer()
 }
 
@@ -135,6 +190,15 @@ func (UnimplementedAgentServiceServer) ListAgentRuns(context.Context, *ListAgent
 }
 func (UnimplementedAgentServiceServer) StreamAgentRun(*StreamAgentRunRequest, grpc.ServerStreamingServer[AgentRunEvent]) error {
 	return status.Error(codes.Unimplemented, "method StreamAgentRun not implemented")
+}
+func (UnimplementedAgentServiceServer) SteerAgentRun(context.Context, *SteerAgentRunRequest) (*SteerAgentRunResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SteerAgentRun not implemented")
+}
+func (UnimplementedAgentServiceServer) CancelAgentRun(context.Context, *CancelAgentRunRequest) (*CancelAgentRunResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelAgentRun not implemented")
+}
+func (UnimplementedAgentServiceServer) GetAgentRunHandoff(context.Context, *GetAgentRunHandoffRequest) (*GetAgentRunHandoffResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAgentRunHandoff not implemented")
 }
 func (UnimplementedAgentServiceServer) mustEmbedUnimplementedAgentServiceServer() {}
 func (UnimplementedAgentServiceServer) testEmbeddedByValue()                      {}
@@ -222,6 +286,60 @@ func _AgentService_StreamAgentRun_Handler(srv interface{}, stream grpc.ServerStr
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AgentService_StreamAgentRunServer = grpc.ServerStreamingServer[AgentRunEvent]
 
+func _AgentService_SteerAgentRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SteerAgentRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServiceServer).SteerAgentRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentService_SteerAgentRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServiceServer).SteerAgentRun(ctx, req.(*SteerAgentRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AgentService_CancelAgentRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelAgentRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServiceServer).CancelAgentRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentService_CancelAgentRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServiceServer).CancelAgentRun(ctx, req.(*CancelAgentRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AgentService_GetAgentRunHandoff_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAgentRunHandoffRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AgentServiceServer).GetAgentRunHandoff(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AgentService_GetAgentRunHandoff_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AgentServiceServer).GetAgentRunHandoff(ctx, req.(*GetAgentRunHandoffRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AgentService_ServiceDesc is the grpc.ServiceDesc for AgentService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -240,6 +358,18 @@ var AgentService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListAgentRuns",
 			Handler:    _AgentService_ListAgentRuns_Handler,
+		},
+		{
+			MethodName: "SteerAgentRun",
+			Handler:    _AgentService_SteerAgentRun_Handler,
+		},
+		{
+			MethodName: "CancelAgentRun",
+			Handler:    _AgentService_CancelAgentRun_Handler,
+		},
+		{
+			MethodName: "GetAgentRunHandoff",
+			Handler:    _AgentService_GetAgentRunHandoff_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

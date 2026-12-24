@@ -19,12 +19,18 @@
   
 - [schemas/greyseal/v1/services/agent.proto](#schemas_greyseal_v1_services_agent-proto)
     - [AgentRunEvent](#schemas-greyseal-services-v1-AgentRunEvent)
+    - [CancelAgentRunRequest](#schemas-greyseal-services-v1-CancelAgentRunRequest)
+    - [CancelAgentRunResponse](#schemas-greyseal-services-v1-CancelAgentRunResponse)
+    - [GetAgentRunHandoffRequest](#schemas-greyseal-services-v1-GetAgentRunHandoffRequest)
+    - [GetAgentRunHandoffResponse](#schemas-greyseal-services-v1-GetAgentRunHandoffResponse)
     - [GetAgentRunRequest](#schemas-greyseal-services-v1-GetAgentRunRequest)
     - [GetAgentRunResponse](#schemas-greyseal-services-v1-GetAgentRunResponse)
     - [ListAgentRunsRequest](#schemas-greyseal-services-v1-ListAgentRunsRequest)
     - [ListAgentRunsResponse](#schemas-greyseal-services-v1-ListAgentRunsResponse)
     - [RunAgentTaskRequest](#schemas-greyseal-services-v1-RunAgentTaskRequest)
     - [RunAgentTaskResponse](#schemas-greyseal-services-v1-RunAgentTaskResponse)
+    - [SteerAgentRunRequest](#schemas-greyseal-services-v1-SteerAgentRunRequest)
+    - [SteerAgentRunResponse](#schemas-greyseal-services-v1-SteerAgentRunResponse)
     - [StreamAgentRunRequest](#schemas-greyseal-services-v1-StreamAgentRunRequest)
   
     - [AgentService](#schemas-greyseal-services-v1-AgentService)
@@ -109,7 +115,7 @@ AgentRun is the persisted state of one agentic coding-task run.
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
 | uuid | [string](#string) |  |  |
-| provider | [string](#string) |  | provider: &#34;aider&#34; (code-editing runs in disposable containers) or &#34;ollama:&lt;model&gt;&#34; (in-process tool-calling runs, e.g. design → draft tickets, with tools supplied over MCP). |
+| provider | [string](#string) |  | provider: &#34;aider&#34; (code-editing runs in disposable containers), &#34;ollama:&lt;model&gt;&#34; (in-process tool-calling runs, e.g. design → draft tickets, with tools supplied over MCP) or &#34;acp:&lt;agent&gt;&#34; (an ACP agent such as &#34;acp:opencode&#34; in the run&#39;s sandbox). |
 | repo_url | [string](#string) |  | repo_url is set for &#34;aider&#34; runs; empty for &#34;ollama:&lt;model&gt;&#34; runs, which have no repository. |
 | status | [string](#string) |  | status: &#34;running&#34; | &#34;idle&#34; | &#34;terminated&#34; | &#34;error&#34;. |
 | session_id | [string](#string) |  | session_id is the provider&#39;s session identifier — for Claude this is a Managed Agents session ID, usable to build a Console trace-view link. |
@@ -117,6 +123,12 @@ AgentRun is the persisted state of one agentic coding-task run.
 | error | [string](#string) |  | error holds a human-readable failure reason when status is &#34;error&#34;. |
 | created_at | [google.protobuf.Timestamp](#google-protobuf-Timestamp) |  |  |
 | updated_at | [google.protobuf.Timestamp](#google-protobuf-Timestamp) |  |  |
+| ticket_uuid | [string](#string) |  | ticket_uuid is the Rabbit ticket the run works on, when it has one. |
+| isolation | [string](#string) |  | isolation is where the run executes: &#34;container&#34; (the run&#39;s sandbox) or &#34;host&#34; (only when explicitly requested). Empty for in-process &#34;ollama:&lt;model&gt;&#34; runs, which have no workspace. |
+| stop_reason | [string](#string) |  | stop_reason says why an &#34;acp:&lt;agent&gt;&#34; run ended: &#34;finished&#34;, &#34;cancelled&#34;, &#34;loop_guard&#34;, &#34;policy&#34;, &#34;timeout&#34; or &#34;error&#34;. Empty while the run is going, and for providers that don&#39;t report one. |
+| stop_detail | [string](#string) |  | stop_detail explains stop_reason in a line: the cancel reason, the call the loop guard stopped, the policy refusal or the error. |
+| handoff | [string](#string) |  | handoff is the run&#39;s redacted evidence handoff (markdown), once written. |
+| handoff_status | [string](#string) |  | handoff_status tracks the handoff: empty until the run has one, then the state the handoff publisher records. |
 
 
 
@@ -275,9 +287,72 @@ AgentRunEvent is one relayed event from a running agent session.
 
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
-| type | [string](#string) |  | type: the provider event type, e.g. &#34;agent.message&#34;, &#34;agent.tool_use&#34;, &#34;session.status_idle&#34;, &#34;session.status_terminated&#34;. |
+| type | [string](#string) |  | type: the provider event type, e.g. &#34;agent.message&#34;, &#34;agent.tool_use&#34;, &#34;agent.plan&#34;, &#34;agent.policy&#34;, &#34;agent.guard&#34;, &#34;session.steered&#34;, &#34;session.status_idle&#34;, &#34;session.status_terminated&#34;. |
 | message | [string](#string) |  | message is human-readable text for message/tool-use events. |
 | status | [string](#string) |  | status is populated on status-change events: &#34;running&#34; | &#34;idle&#34; | &#34;terminated&#34; | &#34;error&#34;. |
+
+
+
+
+
+
+<a name="schemas-greyseal-services-v1-CancelAgentRunRequest"></a>
+
+### CancelAgentRunRequest
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| run_uuid | [string](#string) |  |  |
+| reason | [string](#string) |  | reason is recorded on the run as its stop_detail. |
+
+
+
+
+
+
+<a name="schemas-greyseal-services-v1-CancelAgentRunResponse"></a>
+
+### CancelAgentRunResponse
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| data | [schemas.greyseal.v1.AgentRun](#schemas-greyseal-v1-AgentRun) |  |  |
+
+
+
+
+
+
+<a name="schemas-greyseal-services-v1-GetAgentRunHandoffRequest"></a>
+
+### GetAgentRunHandoffRequest
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| run_uuid | [string](#string) |  |  |
+
+
+
+
+
+
+<a name="schemas-greyseal-services-v1-GetAgentRunHandoffResponse"></a>
+
+### GetAgentRunHandoffResponse
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| run_uuid | [string](#string) |  |  |
+| handoff | [string](#string) |  |  |
+| handoff_status | [string](#string) |  |  |
 
 
 
@@ -362,6 +437,8 @@ AgentRunEvent is one relayed event from a running agent session.
 | rubric | [string](#string) |  | rubric is the grading criteria for the provider&#39;s outcome-graded loop, e.g. &#34;go build ./... succeeds, go test ./... passes, no TODO(agent) markers remain&#34;. Unused for &#34;ollama:&#34;. |
 | project_uuid | [string](#string) |  | project_uuid pins the Rabbit project for an &#34;ollama:&lt;model&gt;&#34; design run: when set, the runner creates every draft ticket in this project and the model is not asked to choose one. Empty leaves the model to match a project by name from the design text. Unused for &#34;aider&#34;. |
 | push_branch | [string](#string) |  | push_branch is an optional hint for the branch the run pushes finished work to — sanitized and prefixed with &#34;agent/&#34; server-side (e.g. a ticket key &#34;FOX-7&#34; becomes &#34;agent/fox-7&#34;). A random &#34;agent/&lt;uuid&gt;&#34; is used when empty. Unused for &#34;ollama:&#34;. |
+| ticket_uuid | [string](#string) |  | ticket_uuid is the Rabbit ticket the run works on; recorded on the run. |
+| model | [string](#string) |  | model is the model an &#34;acp:opencode&#34; run uses, e.g. &#34;opencode-go/qwen3.8-max&#34; (later from the role&#39;s Honeybee model profile). Required for &#34;acp:opencode&#34;; unused by other providers. |
 
 
 
@@ -371,6 +448,37 @@ AgentRunEvent is one relayed event from a running agent session.
 <a name="schemas-greyseal-services-v1-RunAgentTaskResponse"></a>
 
 ### RunAgentTaskResponse
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| data | [schemas.greyseal.v1.AgentRun](#schemas-greyseal-v1-AgentRun) |  |  |
+
+
+
+
+
+
+<a name="schemas-greyseal-services-v1-SteerAgentRunRequest"></a>
+
+### SteerAgentRunRequest
+
+
+
+| Field | Type | Label | Description |
+| ----- | ---- | ----- | ----------- |
+| run_uuid | [string](#string) |  |  |
+| message | [string](#string) |  | message is the text sent to the agent as its next prompt. |
+
+
+
+
+
+
+<a name="schemas-greyseal-services-v1-SteerAgentRunResponse"></a>
+
+### SteerAgentRunResponse
 
 
 
@@ -415,6 +523,9 @@ AgentRunEvent is one relayed event from a running agent session.
 | GetAgentRun | [GetAgentRunRequest](#schemas-greyseal-services-v1-GetAgentRunRequest) | [GetAgentRunResponse](#schemas-greyseal-services-v1-GetAgentRunResponse) | GetAgentRun returns the current state of a previously started run. |
 | ListAgentRuns | [ListAgentRunsRequest](#schemas-greyseal-services-v1-ListAgentRunsRequest) | [ListAgentRunsResponse](#schemas-greyseal-services-v1-ListAgentRunsResponse) | ListAgentRuns returns runs newest-first, optionally filtered by status. |
 | StreamAgentRun | [StreamAgentRunRequest](#schemas-greyseal-services-v1-StreamAgentRunRequest) | [AgentRunEvent](#schemas-greyseal-services-v1-AgentRunEvent) stream | StreamAgentRun streams events for a run as they occur, until the run reaches a terminal status. |
+| SteerAgentRun | [SteerAgentRunRequest](#schemas-greyseal-services-v1-SteerAgentRunRequest) | [SteerAgentRunResponse](#schemas-greyseal-services-v1-SteerAgentRunResponse) | SteerAgentRun sends the running agent another prompt. The turn in progress is cancelled and the agent continues with the message. Fails with FAILED_PRECONDITION once the run has finished, and UNIMPLEMENTED for providers that can&#39;t be steered (only &#34;acp:&lt;agent&gt;&#34; can). |
+| CancelAgentRun | [CancelAgentRunRequest](#schemas-greyseal-services-v1-CancelAgentRunRequest) | [CancelAgentRunResponse](#schemas-greyseal-services-v1-CancelAgentRunResponse) | CancelAgentRun stops a running run and records the reason as its stop_detail; the run ends with stop_reason &#34;cancelled&#34;. Fails with FAILED_PRECONDITION once the run has finished. |
+| GetAgentRunHandoff | [GetAgentRunHandoffRequest](#schemas-greyseal-services-v1-GetAgentRunHandoffRequest) | [GetAgentRunHandoffResponse](#schemas-greyseal-services-v1-GetAgentRunHandoffResponse) | GetAgentRunHandoff returns the run&#39;s handoff and its status. |
 
  
 
