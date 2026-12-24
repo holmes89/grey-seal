@@ -235,7 +235,7 @@ func (s *AgentSuite) load(name string) *acptest.Fixture {
 
 func (s *AgentSuite) TestEveryFixtureLoads() {
 	s.Equal([]string{
-		acptest.Handshake, acptest.RunNoTools, acptest.LoopRepeat,
+		acptest.FailingAttempts, acptest.Handshake, acptest.RunNoTools, acptest.LoopRepeat,
 		acptest.RunClientTimeout, acptest.RunProtectedReject, acptest.RunAllowAll,
 	}, acptest.Names())
 	for _, name := range acptest.Names() {

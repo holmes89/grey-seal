@@ -202,7 +202,11 @@ Providers are selected by the `provider` field:
   - tool calls and their status changes become `agent.tool_use`, and plans become `agent.plan`
   - refusals become `agent.policy`
 
-  Permission requests are answered `allow_once` or `reject_once` from an `acprunner.Policy`, never `allow_always`. `fs/*` and `terminal/*` are served only inside the checkout. The run ends on the prompt's stop reason. The final `session.status_terminated` carries the stop reason (`finished`, `cancelled`, `policy`, `timeout`, `error`), and a `cancelled` after a refusal counts as `policy`. Recorded sessions in `lib/repo/acptest` replay it in tests. It is enabled with `agent.WithACPRunner` and not yet wired in `cmd/api`: there is no sandbox launcher yet, and ACP agents never run on the host.
+  Permission requests are answered `allow_once` or `reject_once` from an `acprunner.Policy`, never `allow_always`. `fs/*` and `terminal/*` are served only inside the checkout. The loop guard (`lib/greyseal/agent/guard`) hashes each tool call, as kind plus canonical JSON input, at its first `tool_call_update` that carries rawInput. It trips when the same call is repeated, or when failed attempts (status `failed` or a non-zero exit) reach the limit, 3 by default. A trip emits `agent.guard` naming the call and sends `session/cancel`.
+
+Guard state lives under `greyseal:run:<session>:calls` and `greyseal:run:<session>:attempts` with a TTL (`lib/repo/runstate`, or in memory when there is no Redis client), and is cleared when the run ends.
+
+The run ends on the prompt's stop reason. The final `session.status_terminated` carries the stop reason (`finished`, `cancelled`, `loop_guard`, `policy`, `timeout`, `error`). A guard trip counts as `loop_guard`, and a `cancelled` after a refusal counts as `policy`. Recorded sessions in `lib/repo/acptest` replay it in tests. It is enabled with `agent.WithACPRunner` and not yet wired in `cmd/api`: there is no sandbox launcher yet, and ACP agents never run on the host.
 
 The route registers when at least one provider is configured. State is persisted in the `agent_runs` table (`uuid`, `provider`, `repo_url` — empty for `ollama:` runs, `status`, `session_id`, `pr_url`, `error`, `created_at`, `updated_at`).
 

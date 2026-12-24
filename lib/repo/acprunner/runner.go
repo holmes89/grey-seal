@@ -29,6 +29,7 @@ import (
 	"go.uber.org/zap"
 
 	agentsvc "github.com/holmes89/grey-seal/lib/greyseal/agent"
+	"github.com/holmes89/grey-seal/lib/greyseal/agent/guard"
 )
 
 // ProviderPrefix selects this runner: provider "acp:<agent>".
@@ -64,6 +65,7 @@ var _ agentsvc.SessionRunner = (*SessionRunner)(nil)
 type SessionRunner struct {
 	launcher Launcher
 	policy   Policy
+	guard    *guard.Guard
 	agents   map[string]bool
 	mcp      []MCPServer
 	logger   *zap.Logger
@@ -83,6 +85,11 @@ type Option func(*SessionRunner)
 // WithPolicy sets the policy consulted for permissions, writes and
 // commands. The default is AllowAll.
 func WithPolicy(p Policy) Option { return func(r *SessionRunner) { r.policy = p } }
+
+// WithGuard sets the loop guard. The default is a guard over an in-memory
+// store; pass one over runstate's Redis store when REDIS_URL is set, or nil
+// to turn the guard off.
+func WithGuard(g *guard.Guard) Option { return func(r *SessionRunner) { r.guard = g } }
 
 // WithMCPServers sets the MCP servers passed at session/new (Remora).
 func WithMCPServers(servers ...MCPServer) Option {
@@ -111,6 +118,7 @@ func NewSessionRunner(launcher Launcher, logger *zap.Logger, opts ...Option) *Se
 	r := &SessionRunner{
 		launcher:        launcher,
 		policy:          AllowAll{},
+		guard:           guard.New(guard.NewMemoryStore(0)),
 		agents:          map[string]bool{"opencode": true},
 		logger:          logger,
 		runTimeout:      defaultRunTimeout,
@@ -268,7 +276,15 @@ func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session,
 		terms = newTerminals(proc.Command, r.terminalTimeout)
 		defer terms.closeAll()
 	}
-	c, err := newClient(s, r.policy, proc.Checkout, terms, r.logger)
+	if r.guard != nil {
+		defer func() {
+			// The run is over; its guard state is no longer needed.
+			if cerr := r.guard.Clear(context.WithoutCancel(ctx), id); cerr != nil {
+				r.logger.Warn("loop guard: clearing run state", zap.String("session_id", id), zap.Error(cerr))
+			}
+		}()
+	}
+	c, err := newGuardedClient(s, r.policy, r.guard, id, proc.Checkout, terms, r.logger)
 	if err != nil {
 		return agentsvc.StopReasonError, "", err
 	}
@@ -293,6 +309,13 @@ func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session,
 		return failStop(err, ctx, hctx), "", fmt.Errorf("session/new: %w", err)
 	}
 	s.setACPSession(string(sess.SessionId))
+	s.setCancel(func() {
+		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), r.cancelGrace)
+		defer ccancel()
+		if err := conn.Cancel(cctx, acp.CancelNotification{SessionId: sess.SessionId}); err != nil {
+			r.logger.Warn("acp run: session/cancel", zap.String("session_id", id), zap.Error(err))
+		}
+	})
 
 	resp, err := r.prompt(ctx, conn, sess.SessionId, req.TaskDescription)
 	s.flushMessage()
@@ -300,6 +323,11 @@ func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session,
 		return failStop(err, ctx), "", fmt.Errorf("session/prompt: %w", err)
 	}
 	acpStop = string(resp.StopReason)
+	if s.tripped() != nil {
+		// The guard cancelled the session; whatever the agent answered,
+		// the run stopped on the guard.
+		return agentsvc.StopReasonLoopGuard, acpStop, nil
+	}
 	switch resp.StopReason {
 	case acp.StopReasonEndTurn:
 		s.emit(agentsvc.AgentRunEvent{Type: agentsvc.EventIdle, Status: "idle"})

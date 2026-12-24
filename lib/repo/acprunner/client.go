@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	agentsvc "github.com/holmes89/grey-seal/lib/greyseal/agent"
+	"github.com/holmes89/grey-seal/lib/greyseal/agent/guard"
 )
 
 // client answers one run's agent: it maps session/update notifications to
@@ -21,6 +22,8 @@ import (
 type client struct {
 	s      *session
 	policy Policy
+	guard  *guard.Guard // nil disables the loop guard
+	runID  string
 	logger *zap.Logger
 
 	root     string // the checkout, cleaned
@@ -31,6 +34,10 @@ type client struct {
 var _ acp.Client = (*client)(nil)
 
 func newClient(s *session, policy Policy, checkout string, terms *terminals, logger *zap.Logger) (*client, error) {
+	return newGuardedClient(s, policy, nil, "", checkout, terms, logger)
+}
+
+func newGuardedClient(s *session, policy Policy, g *guard.Guard, runID, checkout string, terms *terminals, logger *zap.Logger) (*client, error) {
 	if !filepath.IsAbs(checkout) {
 		return nil, fmt.Errorf("acprunner: checkout must be an absolute path, got %q", checkout)
 	}
@@ -39,14 +46,14 @@ func newClient(s *session, policy Policy, checkout string, terms *terminals, log
 	if err != nil {
 		return nil, fmt.Errorf("acprunner: checkout: %w", err)
 	}
-	return &client{s: s, policy: policy, logger: logger, root: root, realRoot: realRoot, terms: terms}, nil
+	return &client{s: s, policy: policy, guard: g, runID: runID, logger: logger, root: root, realRoot: realRoot, terms: terms}, nil
 }
 
 // SessionUpdate maps one update, per the spike's table (d):
 // message chunks are buffered and flushed per message, thought chunks are
 // dropped, tool calls and their status changes become agent.tool_use, plans
 // become agent.plan, usage is kept on the run, and the rest is ignored.
-func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
+func (c *client) SessionUpdate(ctx context.Context, n acp.SessionNotification) error {
 	u := n.Update
 	switch {
 	case u.AgentMessageChunk != nil:
@@ -72,6 +79,12 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 			detail = failureText(tu)
 		}
 		c.s.toolCall(string(tu.ToolCallId), string(kind), title, string(status), detail)
+		raw, _ := tu.RawInput.Value()
+		var exit *int
+		if out, ok := tu.RawOutput.Value(); ok {
+			exit = exitCode(out)
+		}
+		c.checkGuard(ctx, string(tu.ToolCallId), raw, string(status), exit)
 	case u.Plan != nil:
 		lines := make([]string, 0, len(u.Plan.Entries))
 		for _, e := range u.Plan.Entries {
@@ -86,6 +99,55 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 		c.s.setUsage(usage)
 	}
 	return nil
+}
+
+// exitCode reads rawOutput.metadata.exit, OpenCode's shell exit status.
+func exitCode(rawOutput json.RawMessage) *int {
+	var out struct {
+		Metadata struct {
+			Exit *int `json:"exit"`
+		} `json:"metadata"`
+	}
+	if json.Unmarshal(rawOutput, &out) != nil {
+		return nil
+	}
+	return out.Metadata.Exit
+}
+
+// checkGuard feeds the loop guard: a call is hashed at its first
+// tool_call_update carrying rawInput (tool_call itself arrives with an empty
+// or partial input), and counted once as a failed attempt when it fails. A
+// trip emits agent.guard and cancels the session.
+func (c *client) checkGuard(ctx context.Context, id string, rawInput json.RawMessage, status string, exit *int) {
+	if c.guard == nil {
+		return
+	}
+	kind, input, hash, failed := c.s.guardStep(id, rawInput, status, exit)
+	var trips []*guard.Trip
+	if hash {
+		t, err := c.guard.Call(ctx, c.runID, kind, input)
+		if err != nil {
+			c.logger.Warn("loop guard: recording a call", zap.String("session_id", c.runID), zap.Error(err))
+		}
+		trips = append(trips, t)
+	}
+	if failed {
+		t, err := c.guard.Failure(ctx, c.runID, kind, input)
+		if err != nil {
+			c.logger.Warn("loop guard: recording a failure", zap.String("session_id", c.runID), zap.Error(err))
+		}
+		trips = append(trips, t)
+	}
+	for _, t := range trips {
+		if t == nil {
+			continue
+		}
+		if cancel := c.s.tripGuard(*t); cancel != nil {
+			c.logger.Info("loop guard tripped", zap.String("session_id", c.runID), zap.String("reason", t.Reason), zap.String("kind", t.Kind))
+			go cancel()
+		}
+		return
+	}
 }
 
 // failureText is the error a failed tool call carries, e.g. OpenCode's "The
@@ -130,13 +192,20 @@ func (c *client) RequestPermission(ctx context.Context, p acp.RequestPermissionR
 	}
 
 	d := c.policy.Permission(ctx, call)
+	if trip := c.s.tripped(); trip != nil {
+		// The guard already stopped the run: nothing more runs.
+		d = Decision{Reason: "loop guard: " + trip.Reason}
+	}
+	if !d.Allow {
+		c.s.markRejected(call.ID)
+	}
 	want := acp.PermissionOptionKindRejectOnce
 	if d.Allow {
 		want = acp.PermissionOptionKindAllowOnce
 	}
 	for _, o := range p.Options {
 		if o.Kind == want {
-			if !d.Allow {
+			if !d.Allow && c.s.tripped() == nil {
 				c.s.refused(fmt.Sprintf("rejected %s %q: %s", call.Kind, call.Title, d.Reason))
 			}
 			return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{

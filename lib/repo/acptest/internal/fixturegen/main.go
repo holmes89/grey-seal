@@ -85,8 +85,14 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	if err := writeLoopFixture(filepath.Join(*dst, "loop-repeat.jsonl")); err != nil {
+	same := []string{"go test ./...", "go test ./...", "go test ./..."}
+	if err := writeShellFixture(filepath.Join(*dst, "loop-repeat.jsonl"), "ses_loopfixture00000000000", same); err != nil {
 		fmt.Fprintf(os.Stderr, "fixturegen: loop-repeat: %v\n", err)
+		os.Exit(1)
+	}
+	different := []string{"go test ./...", "go test -run TestAdd ./...", "go test -count=1 ./..."}
+	if err := writeShellFixture(filepath.Join(*dst, "failing-attempts.jsonl"), "ses_failfixture00000000000", different); err != nil {
+		fmt.Fprintf(os.Stderr, "fixturegen: failing-attempts: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -120,12 +126,12 @@ func scrubFile(in, out string) error {
 	return os.WriteFile(out, buf.Bytes(), 0o644)
 }
 
-// writeLoopFixture writes a session in which the agent runs the same shell
-// call (kind execute, rawInput {"command":"go test ./...","workdir":"."})
-// three times, each time after an allow-once permission and each time
-// exiting 1. Message shapes follow the spike's run C (qwen3-8b).
-func writeLoopFixture(out string) error {
-	const sid = "ses_loopfixture00000000000"
+// writeShellFixture writes a session in which the agent runs one shell call
+// per command (kind execute, rawInput {"command":<command>,"workdir":"."}),
+// each after an allow-once permission and each exiting 1, then ends its
+// turn. loop-repeat runs the same command three times; failing-attempts
+// runs three different ones. Message shapes follow the spike's run C.
+func writeShellFixture(out, sid string, commands []string) error {
 	base := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	var recs []map[string]any
 	add := func(rec map[string]any) {
@@ -146,7 +152,6 @@ func writeLoopFixture(out string) error {
 		{"kind": "allow_always", "name": "Always allow", "optionId": "always"},
 		{"kind": "reject_once", "name": "Reject", "optionId": "reject"},
 	}
-	rawInput := map[string]any{"command": "go test ./...", "workdir": "."}
 	locations := []map[string]any{{"path": Checkout}}
 	failOutput := "--- FAIL: TestAdd (0.00s)\n    math_test.go:12: Add(2, 3) = 6, expected 5\nFAIL\nFAIL\texample.com/mathx\t0.002s\nFAIL\n"
 
@@ -173,16 +178,18 @@ func writeLoopFixture(out string) error {
 	}}})
 
 	message("I'll run the tests to see what fails.")
-	for i := 1; i <= 3; i++ {
-		id := fmt.Sprintf("call_loop%04d", i)
+	for i, command := range commands {
+		i++
+		rawInput := map[string]any{"command": command, "workdir": "."}
+		id := fmt.Sprintf("call_shell%04d", i)
 		update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": id, "kind": "execute", "name": "shell", "title": "shell", "status": "pending", "locations": locations, "rawInput": map[string]any{}})
-		update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": id, "kind": "execute", "title": "go test ./...", "status": "in_progress", "locations": locations, "rawInput": rawInput})
+		update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": id, "kind": "execute", "title": command, "status": "in_progress", "locations": locations, "rawInput": rawInput})
 		add(map[string]any{"dir": "agent->client", "msg": map[string]any{"jsonrpc": "2.0", "id": i - 1, "method": "session/request_permission", "params": map[string]any{
 			"sessionId": sid,
 			"options":   options,
-			"toolCall":  map[string]any{"toolCallId": id, "kind": "execute", "name": "shell", "title": "go test ./...", "status": "pending", "locations": locations, "rawInput": rawInput},
+			"toolCall":  map[string]any{"toolCallId": id, "kind": "execute", "name": "shell", "title": command, "status": "pending", "locations": locations, "rawInput": rawInput},
 		}}})
-		add(map[string]any{"dir": "client", "event": "client.permission", "chosen": "once", "kind": "execute", "title": "go test ./...", "toolCallId": id})
+		add(map[string]any{"dir": "client", "event": "client.permission", "chosen": "once", "kind": "execute", "title": command, "toolCallId": id})
 		add(map[string]any{"dir": "client->agent", "msg": map[string]any{"jsonrpc": "2.0", "id": i - 1, "result": map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": "once"}}}})
 		update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "locations": locations,
 			"content":   []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": failOutput}}},

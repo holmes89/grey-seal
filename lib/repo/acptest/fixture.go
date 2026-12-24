@@ -53,6 +53,10 @@ const (
 	// rawInput) runs 3 times, each allowed once and each exiting 1, then
 	// end_turn. For the loop guard.
 	LoopRepeat = "loop-repeat"
+	// FailingAttempts is hand-built: three different shell calls, each
+	// allowed once and each exiting 1, then end_turn. For the loop guard's
+	// failed-attempt limit.
+	FailingAttempts = "failing-attempts"
 )
 
 // Record is one line of a recording: a JSON-RPC message in one direction,

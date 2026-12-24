@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	agentsvc "github.com/holmes89/grey-seal/lib/greyseal/agent"
+	"github.com/holmes89/grey-seal/lib/greyseal/agent/guard"
 	"github.com/holmes89/grey-seal/lib/repo/acprunner"
 	"github.com/holmes89/grey-seal/lib/repo/acptest"
 )
@@ -239,10 +240,87 @@ func (s *RunnerSuite) TestHandshakeFixtureCancelled() {
 	s.Equal([]string{"session.status_terminated/cancelled"}, r.types())
 }
 
-func (s *RunnerSuite) TestLoopFixtureRunsToEndWithoutGuard() {
+// The loop fixture repeats one shell call: the guard trips on the second
+// occurrence (hashed at its first update with rawInput), emits agent.guard
+// naming the call, cancels the session and the run stops on loop_guard.
+func (s *RunnerSuite) TestLoopGuardStopsRepeat() {
 	r := s.replay(acptest.LoopRepeat)
+	s.Equal(agentsvc.StopReasonLoopGuard, r.stop)
+
+	guardEvents := r.ofType(agentsvc.EventGuard)
+	s.Require().Len(guardEvents, 1)
+	s.Equal(`loop guard: execute {"command":"go test ./...","workdir":"."} repeated (2 times)`, guardEvents[0].Message)
+	s.Equal(1, r.l.conn.Agent.Cancels())
+	// Only the first call ran; nothing after the trip was allowed.
+	for _, a := range r.l.conn.Agent.Answers()[1:] {
+		s.False(a.Allowed())
+	}
+	s.Empty(r.ofType(agentsvc.EventPolicy))
+	s.Equal(agentsvc.EventTerminated, r.events[len(r.events)-1].Type)
+	s.Equal(agentsvc.StopReasonLoopGuard, r.events[len(r.events)-1].Status)
+}
+
+// Three different calls that each exit 1 reach the default limit of 3.
+func (s *RunnerSuite) TestLoopGuardStopsOnFailedAttempts() {
+	r := s.replay(acptest.FailingAttempts)
+	s.Equal(agentsvc.StopReasonLoopGuard, r.stop)
+	guardEvents := r.ofType(agentsvc.EventGuard)
+	s.Require().Len(guardEvents, 1)
+	s.Equal(`loop guard: 3 failed attempts, last execute {"command":"go test -count=1 ./...","workdir":"."}`, guardEvents[0].Message)
+	s.Len(r.l.conn.Agent.Answers(), 3)
+}
+
+// A higher failure limit (from the policy, later) lets the same run finish.
+func (s *RunnerSuite) TestFailureLimitIsConfigurable() {
+	g := guard.New(guard.NewMemoryStore(0), guard.WithMaxFailures(4))
+	r := s.replay(acptest.FailingAttempts, acprunner.WithGuard(g))
+	s.Equal(agentsvc.StopReasonFinished, r.stop)
+	s.Empty(r.ofType(agentsvc.EventGuard))
+}
+
+func (s *RunnerSuite) TestGuardOff() {
+	r := s.replay(acptest.LoopRepeat, acprunner.WithGuard(nil))
 	s.Equal(agentsvc.StopReasonFinished, r.stop)
 	s.Len(r.l.conn.Agent.Answers(), 3)
+}
+
+// None of the spike's runs loops, and none trips the guard.
+func (s *RunnerSuite) TestSpikeRunsDoNotTripTheGuard() {
+	for _, name := range []string{acptest.RunAllowAll, acptest.RunProtectedReject, acptest.RunClientTimeout, acptest.RunNoTools, acptest.Handshake} {
+		r := s.replay(name)
+		s.Empty(r.ofType(agentsvc.EventGuard), name)
+		s.NotEqual(agentsvc.StopReasonLoopGuard, r.stop, name)
+	}
+	// Run C's protected-path reject is a policy stop, not a failed attempt.
+	r := s.replay(acptest.RunProtectedReject, acprunner.WithPolicy(protectFeatures{}),
+		acprunner.WithGuard(guard.New(guard.NewMemoryStore(0), guard.WithMaxFailures(1))))
+	s.Equal(agentsvc.StopReasonPolicy, r.stop)
+}
+
+// The guard's state is shared through its store and cleared when the run
+// ends.
+func (s *RunnerSuite) TestGuardStateClearedAfterRun() {
+	store := &countingStore{Store: guard.NewMemoryStore(0)}
+	r := s.replay(acptest.RunAllowAll, acprunner.WithGuard(guard.New(store)))
+	s.Equal(agentsvc.StopReasonFinished, r.stop)
+	s.Equal(4, store.calls)
+	s.Equal([]string{r.id}, store.cleared)
+}
+
+type countingStore struct {
+	guard.Store
+	calls   int
+	cleared []string
+}
+
+func (c *countingStore) AddCall(ctx context.Context, runID, hash string) (int, error) {
+	c.calls++
+	return c.Store.AddCall(ctx, runID, hash)
+}
+
+func (c *countingStore) Clear(ctx context.Context, runID string) error {
+	c.cleared = append(c.cleared, runID)
+	return c.Store.Clear(ctx, runID)
 }
 
 func (s *RunnerSuite) TestStatusAfterRun() {
