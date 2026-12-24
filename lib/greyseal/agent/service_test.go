@@ -227,3 +227,61 @@ func (s *AgentServiceTestSuite) TestStreamAgentRun_RelaysEvents() {
 	s.Require().Len(got, 1)
 	s.Equal("hello", got[0].Message)
 }
+
+func (s *AgentServiceTestSuite) TestRunAgentTask_ACPProviderNeedsRunner() {
+	_, err := s.svc.RunAgentTask(context.Background(), agent.RunAgentTaskRequest{
+		Provider:        "acp:opencode",
+		TaskDescription: "the brief",
+	})
+	s.Require().Error(err)
+	s.Contains(err.Error(), "ACP runner is not configured")
+}
+
+func (s *AgentServiceTestSuite) TestRunAgentTask_ACPProvider() {
+	acpRunner := mocks.NewMockSessionRunner(s.T())
+	svc := agent.NewAgentService(s.runner, s.ollamaRunner, s.repo, s.prOpener, "", zap.NewNop(), agent.WithACPRunner(acpRunner))
+
+	acpRunner.On("StartSession", mock.Anything, mock.MatchedBy(func(got agent.RunAgentTaskRequest) bool {
+		return got.Provider == "acp:opencode" && got.TaskDescription == "the brief"
+	})).Return("sess-acp-1", nil)
+	s.repo.On("Create", mock.Anything, mock.MatchedBy(func(run *greysealv1.AgentRun) bool {
+		return run.GetProvider() == "acp:opencode" &&
+			run.GetRepoUrl() == "https://github.com/holmes89/firefly" &&
+			run.GetStatus() == "running" &&
+			run.GetSessionId() == "sess-acp-1"
+	})).Return(nil)
+	// The watcher runs detached; it must never open a PR for an acp run.
+	acpRunner.On("GetSessionStatus", mock.Anything, "sess-acp-1").Return("terminated", "", nil).Maybe()
+	s.repo.On("Get", mock.Anything, mock.Anything).Return(&greysealv1.AgentRun{Uuid: "x"}, nil).Maybe()
+	s.repo.On("Update", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+
+	run, err := svc.RunAgentTask(context.Background(), agent.RunAgentTaskRequest{
+		Provider:        "acp:opencode",
+		RepoURL:         "https://github.com/holmes89/firefly",
+		TaskDescription: "the brief",
+	})
+	s.Require().NoError(err)
+	s.Equal("acp:opencode", run.GetProvider())
+	s.Equal("sess-acp-1", run.GetSessionId())
+	s.runner.AssertNotCalled(s.T(), "StartSession", mock.Anything, mock.Anything)
+	s.prOpener.AssertNotCalled(s.T(), "OpenPullRequest", mock.Anything, mock.Anything)
+}
+
+func (s *AgentServiceTestSuite) TestStreamAgentRun_ACPUsesACPRunner() {
+	acpRunner := mocks.NewMockSessionRunner(s.T())
+	svc := agent.NewAgentService(s.runner, s.ollamaRunner, s.repo, s.prOpener, "", zap.NewNop(), agent.WithACPRunner(acpRunner))
+	s.repo.On("Get", mock.Anything, "run-1").Return(&greysealv1.AgentRun{Uuid: "run-1", Provider: "acp:opencode", SessionId: "sess-acp-1"}, nil)
+	acpRunner.On("StreamSession", mock.Anything, "sess-acp-1", mock.Anything).
+		Run(func(args mock.Arguments) {
+			stream := args.Get(2).(func(agent.AgentRunEvent) error)
+			_ = stream(agent.AgentRunEvent{Type: agent.EventPlan, Message: "[pending] step"})
+		}).Return(nil)
+
+	var got []agent.AgentRunEvent
+	err := svc.StreamAgentRun(context.Background(), "run-1", func(e agent.AgentRunEvent) error {
+		got = append(got, e)
+		return nil
+	})
+	s.Require().NoError(err)
+	s.Equal([]agent.AgentRunEvent{{Type: agent.EventPlan, Message: "[pending] step"}}, got)
+}

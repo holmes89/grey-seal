@@ -72,9 +72,33 @@ type AgentRunEvent struct {
 	// Message is human-readable text for message/tool-use events.
 	Message string
 	// Status is populated on status-change events: "running" | "idle" |
-	// "terminated" | "error".
+	// "terminated" | "error". On agent.tool_use it is the tool call's
+	// status (pending, in_progress, completed, failed); on an ACP run's
+	// session.status_terminated it is the run's stop reason (StopReason*).
 	Status string
 }
+
+// Event types relayed by runners. agent.plan, agent.policy and agent.guard
+// come from ACP runs (provider "acp:<agent>").
+const (
+	EventMessage    = "agent.message"
+	EventToolUse    = "agent.tool_use"
+	EventPlan       = "agent.plan"
+	EventPolicy     = "agent.policy"
+	EventGuard      = "agent.guard"
+	EventIdle       = "session.status_idle"
+	EventTerminated = "session.status_terminated"
+)
+
+// Why an ACP run stopped (design-agent-workbench, AgentRun.stop_reason).
+const (
+	StopReasonFinished  = "finished"   // the agent ended its turn (end_turn)
+	StopReasonCancelled = "cancelled"  // cancelled by the client or the agent
+	StopReasonLoopGuard = "loop_guard" // the loop guard cancelled the run
+	StopReasonPolicy    = "policy"     // a policy refusal ended the run
+	StopReasonTimeout   = "timeout"    // the run hit its time limit
+	StopReasonError     = "error"      // the agent or the transport failed
+)
 
 // SessionRunner starts and observes agent sessions against a specific
 // provider. Implemented by an adapter outside this package (e.g.

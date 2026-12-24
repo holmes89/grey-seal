@@ -33,6 +33,7 @@ var terminalOutcomeResults = map[string]bool{
 type agentService struct {
 	runner       SessionRunner // "aider" provider (code-editing runs)
 	ollamaRunner SessionRunner // "ollama:<model>" provider (in-process tool-calling); nil when unconfigured
+	acpRunner    SessionRunner // "acp:<agent>" provider (ACP agents in the run's sandbox); nil when unconfigured
 	repo         AgentRunRepository
 	prOpener     PullRequestOpener
 	logger       *zap.Logger
@@ -54,8 +55,17 @@ type agentService struct {
 
 var defaultPRRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second}
 
-func NewAgentService(runner, ollamaRunner SessionRunner, repo AgentRunRepository, prOpener PullRequestOpener, systemGithubToken string, logger *zap.Logger) AgentService {
-	return &agentService{
+// Option configures optional parts of the agent service.
+type Option func(*agentService)
+
+// WithACPRunner enables the "acp:<agent>" provider. Without it, acp runs
+// are refused.
+func WithACPRunner(r SessionRunner) Option {
+	return func(srv *agentService) { srv.acpRunner = r }
+}
+
+func NewAgentService(runner, ollamaRunner SessionRunner, repo AgentRunRepository, prOpener PullRequestOpener, systemGithubToken string, logger *zap.Logger, opts ...Option) AgentService {
+	srv := &agentService{
 		runner:            runner,
 		ollamaRunner:      ollamaRunner,
 		repo:              repo,
@@ -66,12 +76,19 @@ func NewAgentService(runner, ollamaRunner SessionRunner, repo AgentRunRepository
 		watchTimeout:      defaultWatchTimeout,
 		prRetryDelays:     defaultPRRetryDelays,
 	}
+	for _, o := range opts {
+		o(srv)
+	}
+	return srv
 }
 
 // runnerFor selects the SessionRunner for a provider string.
 func (srv *agentService) runnerFor(provider string) SessionRunner {
-	if strings.HasPrefix(provider, "ollama:") {
+	switch {
+	case strings.HasPrefix(provider, "ollama:"):
 		return srv.ollamaRunner
+	case strings.HasPrefix(provider, acpProviderPrefix):
+		return srv.acpRunner
 	}
 	return srv.runner
 }
@@ -82,6 +99,8 @@ func (srv *agentService) RunAgentTask(ctx context.Context, req RunAgentTaskReque
 		return srv.runAiderTask(ctx, req)
 	case strings.HasPrefix(req.Provider, "ollama:"):
 		return srv.runOllamaTask(ctx, req)
+	case strings.HasPrefix(req.Provider, acpProviderPrefix):
+		return srv.runACPTask(ctx, req)
 	default:
 		return nil, fmt.Errorf("provider %q is not yet implemented", req.Provider)
 	}
@@ -188,6 +207,54 @@ func (srv *agentService) runOllamaTask(ctx context.Context, req RunAgentTaskRequ
 		sessionID: sessionID,
 		runner:    srv.ollamaRunner,
 		// no repoURL/branch/token — applyStatus skips PR opening for these
+	})
+
+	return run, nil
+}
+
+// acpProviderPrefix selects the ACP runner: "acp:<agent>", e.g. "acp:opencode".
+const acpProviderPrefix = "acp:"
+
+// runACPTask starts an "acp:<agent>" run: the agent works in the run's
+// sandbox and the runner relays its session. The run ends on the agent's
+// stop reason; pushing and the PR are not part of it yet (the checkout and
+// handoff tickets add them), so no PR is opened here.
+func (srv *agentService) runACPTask(ctx context.Context, req RunAgentTaskRequest) (*greysealv1.AgentRun, error) {
+	if srv.acpRunner == nil {
+		return nil, fmt.Errorf("provider %q requested but the ACP runner is not configured", req.Provider)
+	}
+
+	runUUID := uuid.New().String()
+	srv.logger.Info("starting agent run", zap.String("provider", req.Provider), zap.String("uuid", runUUID))
+
+	sessionID, err := srv.acpRunner.StartSession(ctx, req)
+	if err != nil {
+		srv.logger.Error("failed to start agent session", zap.Error(err))
+		return nil, fmt.Errorf("failed to start agent session: %w", err)
+	}
+
+	now := timestamppb.New(time.Now())
+	run := &greysealv1.AgentRun{
+		Uuid:      runUUID,
+		Provider:  req.Provider,
+		RepoUrl:   req.RepoURL,
+		Status:    "running",
+		SessionId: sessionID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := srv.repo.Create(ctx, run); err != nil {
+		srv.logger.Error("failed to persist agent run", zap.Error(err))
+		return nil, fmt.Errorf("failed to persist agent run: %w", err)
+	}
+
+	srv.logger.Info("agent run started", zap.String("uuid", run.Uuid), zap.String("session_id", sessionID))
+
+	go srv.watchForCompletion(context.Background(), watchParams{
+		runUUID:   runUUID,
+		sessionID: sessionID,
+		runner:    srv.acpRunner,
+		// no repoURL/branch/token: applyStatus opens no PR for acp runs yet
 	})
 
 	return run, nil

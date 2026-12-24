@@ -56,6 +56,7 @@ type Agent struct {
 
 	mu       sync.Mutex
 	answers  []PermissionAnswer
+	sessions []json.RawMessage
 	prompts  []json.RawMessage
 	cancels  int
 	turnNext int
@@ -80,6 +81,13 @@ func (a *Agent) Answers() []PermissionAnswer {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]PermissionAnswer(nil), a.answers...)
+}
+
+// NewSessions returns the params of every session/new the client sent.
+func (a *Agent) NewSessions() []json.RawMessage {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]json.RawMessage(nil), a.sessions...)
 }
 
 // Prompts returns the params of every session/prompt the client sent.
@@ -163,6 +171,9 @@ func (a *Agent) handle(ctx context.Context, req envelope) error {
 	case "initialize":
 		return a.respond(req.ID, a.fx.InitializeResult, nil)
 	case "session/new":
+		a.mu.Lock()
+		a.sessions = append(a.sessions, req.Params)
+		a.mu.Unlock()
 		if err := a.respond(req.ID, a.fx.NewSessionResult, nil); err != nil {
 			return err
 		}
