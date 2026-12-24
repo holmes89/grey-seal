@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -13,12 +14,23 @@ import (
 
 	"github.com/stretchr/testify/suite"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	agentsvc "github.com/holmes89/grey-seal/lib/greyseal/agent"
 	"github.com/holmes89/grey-seal/lib/greyseal/agent/guard"
 	"github.com/holmes89/grey-seal/lib/repo/acprunner"
 	"github.com/holmes89/grey-seal/lib/repo/acptest"
+	"github.com/holmes89/grey-seal/lib/repo/opencodeconfig"
 )
+
+// testGoKey is a made-up Go key shaped like a real one.
+const testGoKey = "sk-ocgo-test-0123456789abcdefghijklmnopqrstuvwxyz"
+
+const testModel = "opencode-go/qwen3.8-max"
+
+func goRequest(brief string) agentsvc.RunAgentTaskRequest {
+	return agentsvc.RunAgentTaskRequest{Provider: "acp:opencode", TaskDescription: brief, Model: testModel}
+}
 
 // replayLauncher "starts" an agent by wiring the runner to the acptest
 // replay of a recorded session.
@@ -110,9 +122,9 @@ func (s *RunnerSuite) replayWith(name string, h replayHooks, opts ...acprunner.O
 	fx, err := acptest.Load(name)
 	s.Require().NoError(err)
 	l := &replayLauncher{t: t, fx: fx, checkout: t.TempDir(), gate: h.gate}
-	r := acprunner.NewSessionRunner(l, zap.NewNop(), opts...)
+	r := acprunner.NewSessionRunner(l, zap.NewNop(), append([]acprunner.Option{acprunner.WithGoAPIKey(testGoKey)}, opts...)...)
 
-	id, err := r.StartSession(context.Background(), agentsvc.RunAgentTaskRequest{Provider: "acp:opencode", TaskDescription: "the brief"})
+	id, err := r.StartSession(context.Background(), goRequest("the brief"))
 	s.Require().NoError(err)
 	if h.afterStart != nil {
 		h.afterStart(r, l, id)
@@ -397,8 +409,8 @@ func (s *RunnerSuite) waitStop(r *acprunner.SessionRunner, id string) string {
 }
 
 func (s *RunnerSuite) TestLaunchFailureStopsWithError() {
-	r := acprunner.NewSessionRunner(failingLauncher{}, zap.NewNop())
-	id, err := r.StartSession(context.Background(), agentsvc.RunAgentTaskRequest{Provider: "acp:opencode", TaskDescription: "x"})
+	r := acprunner.NewSessionRunner(failingLauncher{}, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey))
+	id, err := r.StartSession(context.Background(), goRequest("x"))
 	s.Require().NoError(err)
 	s.Equal(agentsvc.StopReasonError, s.waitStop(r, id))
 	status, outcome, err := r.GetSessionStatus(context.Background(), id)
@@ -409,8 +421,8 @@ func (s *RunnerSuite) TestLaunchFailureStopsWithError() {
 
 func (s *RunnerSuite) TestUnresponsiveAgentTimesOut() {
 	l := silentLauncher{stopped: make(chan struct{})}
-	r := acprunner.NewSessionRunner(l, zap.NewNop(), acprunner.WithTimeouts(time.Second, 100*time.Millisecond, 50*time.Millisecond))
-	id, err := r.StartSession(context.Background(), agentsvc.RunAgentTaskRequest{Provider: "acp:opencode", TaskDescription: "x"})
+	r := acprunner.NewSessionRunner(l, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey), acprunner.WithTimeouts(time.Second, 100*time.Millisecond, 50*time.Millisecond))
+	id, err := r.StartSession(context.Background(), goRequest("x"))
 	s.Require().NoError(err)
 	s.Equal(agentsvc.StopReasonTimeout, s.waitStop(r, id))
 	select {
@@ -592,4 +604,59 @@ func (s *RunnerSuite) TestStopDetails() {
 	s.Require().NoError(err)
 	s.Equal(agentsvc.StopReasonPolicy, reason)
 	s.Contains(detail, "features/ is protected")
+}
+
+// An acp:opencode run gets its OpenCode config and the Go key as launch
+// env, the config naming the key only by its variable. The key is in no
+// log line, no event and nothing the runner reports.
+func (s *RunnerSuite) TestOpenCodeConfigAndKeyAreRunEnv() {
+	core, logs := observer.New(zap.DebugLevel)
+	fx, err := acptest.Load(acptest.RunAllowAll)
+	s.Require().NoError(err)
+	l := &replayLauncher{t: s.T(), fx: fx, checkout: s.T().TempDir()}
+	r := acprunner.NewSessionRunner(l, zap.New(core), acprunner.WithGoAPIKey(testGoKey))
+	id, err := r.StartSession(context.Background(), goRequest("the brief"))
+	s.Require().NoError(err)
+	var events []agentsvc.AgentRunEvent
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s.Require().NoError(r.StreamSession(ctx, id, func(e agentsvc.AgentRunEvent) error {
+		events = append(events, e)
+		return nil
+	}))
+
+	want, err := opencodeconfig.RunEnv(testModel, testGoKey)
+	s.Require().NoError(err)
+	s.Equal(want, l.spec.Env)
+	s.Equal(testModel, l.spec.Request.Model)
+	cfg := strings.TrimPrefix(l.spec.Env[0], opencodeconfig.ConfigContentEnv+"=")
+	s.Contains(cfg, `"model": "opencode-go/qwen3.8-max"`)
+	s.NotContains(cfg, testGoKey)
+
+	for _, e := range logs.All() {
+		s.NotContains(e.Message, testGoKey)
+		for k, v := range e.ContextMap() {
+			s.NotContains(fmt.Sprint(v), testGoKey, k)
+		}
+	}
+	for _, e := range events {
+		s.NotContains(e.Message, testGoKey)
+	}
+	// Nothing was written to the checkout.
+	entries, err := os.ReadDir(l.checkout)
+	s.Require().NoError(err)
+	s.Empty(entries)
+}
+
+func (s *RunnerSuite) TestOpenCodeRunNeedsAGoModelAndKey() {
+	r := acprunner.NewSessionRunner(nil, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey))
+	_, err := r.StartSession(context.Background(), agentsvc.RunAgentTaskRequest{Provider: "acp:opencode", TaskDescription: "x"})
+	s.ErrorContains(err, "model is required")
+	_, err = r.StartSession(context.Background(), agentsvc.RunAgentTaskRequest{Provider: "acp:opencode", TaskDescription: "x", Model: "litellm/qwen-coder"})
+	s.ErrorContains(err, "not an opencode-go model")
+
+	r = acprunner.NewSessionRunner(nil, zap.NewNop())
+	_, err = r.StartSession(context.Background(), goRequest("x"))
+	s.ErrorContains(err, "OPENCODE_GO_API_KEY")
+	s.NotContains(err.Error(), testGoKey)
 }

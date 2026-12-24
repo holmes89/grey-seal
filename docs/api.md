@@ -438,6 +438,7 @@ AgentRunEvent is one relayed event from a running agent session.
 | project_uuid | [string](#string) |  | project_uuid pins the Rabbit project for an &#34;ollama:&lt;model&gt;&#34; design run: when set, the runner creates every draft ticket in this project and the model is not asked to choose one. Empty leaves the model to match a project by name from the design text. Unused for &#34;aider&#34;. |
 | push_branch | [string](#string) |  | push_branch is an optional hint for the branch the run pushes finished work to — sanitized and prefixed with &#34;agent/&#34; server-side (e.g. a ticket key &#34;FOX-7&#34; becomes &#34;agent/fox-7&#34;). A random &#34;agent/&lt;uuid&gt;&#34; is used when empty. Unused for &#34;ollama:&#34;. |
 | ticket_uuid | [string](#string) |  | ticket_uuid is the Rabbit ticket the run works on; recorded on the run. |
+| model | [string](#string) |  | model is the model an &#34;acp:opencode&#34; run uses, e.g. &#34;opencode-go/qwen3.8-max&#34; (later from the role&#39;s Honeybee model profile). Required for &#34;acp:opencode&#34;; unused by other providers. |
 
 
 

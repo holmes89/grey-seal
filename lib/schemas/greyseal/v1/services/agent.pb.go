@@ -52,7 +52,11 @@ type RunAgentTaskRequest struct {
 	// used when empty. Unused for "ollama:".
 	PushBranch string `protobuf:"bytes,8,opt,name=push_branch,json=pushBranch,proto3" json:"push_branch,omitempty"`
 	// ticket_uuid is the Rabbit ticket the run works on; recorded on the run.
-	TicketUuid    string `protobuf:"bytes,9,opt,name=ticket_uuid,json=ticketUuid,proto3" json:"ticket_uuid,omitempty"`
+	TicketUuid string `protobuf:"bytes,9,opt,name=ticket_uuid,json=ticketUuid,proto3" json:"ticket_uuid,omitempty"`
+	// model is the model an "acp:opencode" run uses, e.g.
+	// "opencode-go/qwen3.8-max" (later from the role's Honeybee model
+	// profile). Required for "acp:opencode"; unused by other providers.
+	Model         string `protobuf:"bytes,10,opt,name=model,proto3" json:"model,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -146,6 +150,13 @@ func (x *RunAgentTaskRequest) GetPushBranch() string {
 func (x *RunAgentTaskRequest) GetTicketUuid() string {
 	if x != nil {
 		return x.TicketUuid
+	}
+	return ""
+}
+
+func (x *RunAgentTaskRequest) GetModel() string {
+	if x != nil {
+		return x.Model
 	}
 	return ""
 }
@@ -803,7 +814,7 @@ var File_schemas_greyseal_v1_services_agent_proto protoreflect.FileDescriptor
 
 const file_schemas_greyseal_v1_services_agent_proto_rawDesc = "" +
 	"\n" +
-	"(schemas/greyseal/v1/services/agent.proto\x12\x1cschemas.greyseal.services.v1\x1a\x1fschemas/greyseal/v1/agent.proto\"\xaf\x02\n" +
+	"(schemas/greyseal/v1/services/agent.proto\x12\x1cschemas.greyseal.services.v1\x1a\x1fschemas/greyseal/v1/agent.proto\"\xc5\x02\n" +
 	"\x13RunAgentTaskRequest\x12\x1a\n" +
 	"\bprovider\x18\x01 \x01(\tR\bprovider\x12\x19\n" +
 	"\brepo_url\x18\x02 \x01(\tR\arepoUrl\x12!\n" +
@@ -815,7 +826,9 @@ const file_schemas_greyseal_v1_services_agent_proto_rawDesc = "" +
 	"\vpush_branch\x18\b \x01(\tR\n" +
 	"pushBranch\x12\x1f\n" +
 	"\vticket_uuid\x18\t \x01(\tR\n" +
-	"ticketUuid\"I\n" +
+	"ticketUuid\x12\x14\n" +
+	"\x05model\x18\n" +
+	" \x01(\tR\x05model\"I\n" +
 	"\x14RunAgentTaskResponse\x121\n" +
 	"\x04data\x18\x01 \x01(\v2\x1d.schemas.greyseal.v1.AgentRunR\x04data\"(\n" +
 	"\x12GetAgentRunRequest\x12\x12\n" +
