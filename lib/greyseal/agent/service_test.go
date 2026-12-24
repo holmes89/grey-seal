@@ -285,3 +285,123 @@ func (s *AgentServiceTestSuite) TestStreamAgentRun_ACPUsesACPRunner() {
 	s.Require().NoError(err)
 	s.Equal([]agent.AgentRunEvent{{Type: agent.EventPlan, Message: "[pending] step"}}, got)
 }
+
+// acpRunner is a runner that can be steered and cancelled.
+type acpRunner struct {
+	*mocks.MockSessionRunner
+	*mocks.MockSessionController
+}
+
+func (s *AgentServiceTestSuite) acpService() (agent.AgentService, *acpRunner) {
+	r := &acpRunner{mocks.NewMockSessionRunner(s.T()), mocks.NewMockSessionController(s.T())}
+	return agent.NewAgentService(s.runner, s.ollamaRunner, s.repo, s.prOpener, "", zap.NewNop(), agent.WithACPRunner(r)), r
+}
+
+const runID = "6f1c2c1e-1111-4a4a-9b9b-000000000001"
+
+func runningACP() *greysealv1.AgentRun {
+	return &greysealv1.AgentRun{Uuid: runID, Provider: "acp:opencode", Status: "running", SessionId: "sess-acp-1"}
+}
+
+func (s *AgentServiceTestSuite) TestRunAgentTask_ACPRecordsTicketAndIsolation() {
+	svc, r := s.acpService()
+	r.MockSessionRunner.On("StartSession", mock.Anything, mock.Anything).Return("sess-acp-1", nil)
+	s.repo.On("Create", mock.Anything, mock.MatchedBy(func(run *greysealv1.AgentRun) bool {
+		return run.GetTicketUuid() == "ticket-49" && run.GetIsolation() == agent.IsolationContainer
+	})).Return(nil)
+	r.MockSessionRunner.On("GetSessionStatus", mock.Anything, "sess-acp-1").Return("running", "", nil).Maybe()
+	s.repo.On("Get", mock.Anything, mock.Anything).Return(runningACP(), nil).Maybe()
+	s.repo.On("Update", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+
+	run, err := svc.RunAgentTask(context.Background(), agent.RunAgentTaskRequest{
+		Provider: "acp:opencode", TaskDescription: "the brief", TicketUUID: "ticket-49",
+	})
+	s.Require().NoError(err)
+	s.Equal("ticket-49", run.GetTicketUuid())
+	s.Equal("container", run.GetIsolation())
+}
+
+func (s *AgentServiceTestSuite) TestSteerAgentRun_SendsMessageToRunner() {
+	svc, r := s.acpService()
+	s.repo.On("Get", mock.Anything, runID).Return(runningACP(), nil)
+	r.MockSessionController.On("SteerSession", mock.Anything, "sess-acp-1", "use the parser").Return(nil)
+
+	run, err := svc.SteerAgentRun(context.Background(), runID, "use the parser")
+	s.Require().NoError(err)
+	s.Equal(runID, run.GetUuid())
+}
+
+func (s *AgentServiceTestSuite) TestSteerAgentRun_FinishedRunFails() {
+	svc, r := s.acpService()
+	done := runningACP()
+	done.Status = "terminated"
+	done.StopReason = agent.StopReasonFinished
+	s.repo.On("Get", mock.Anything, runID).Return(done, nil)
+
+	_, err := svc.SteerAgentRun(context.Background(), runID, "more")
+	s.ErrorIs(err, agent.ErrRunFinished)
+	r.MockSessionController.AssertNotCalled(s.T(), "SteerSession", mock.Anything, mock.Anything, mock.Anything)
+}
+
+// The run can end between the load and the steer: the runner's answer wins.
+func (s *AgentServiceTestSuite) TestSteerAgentRun_RunnerSaysFinished() {
+	svc, r := s.acpService()
+	s.repo.On("Get", mock.Anything, runID).Return(runningACP(), nil)
+	r.MockSessionController.On("SteerSession", mock.Anything, "sess-acp-1", "more").Return(agent.ErrRunFinished)
+
+	_, err := svc.SteerAgentRun(context.Background(), runID, "more")
+	s.ErrorIs(err, agent.ErrRunFinished)
+}
+
+func (s *AgentServiceTestSuite) TestSteerAgentRun_EmptyMessage() {
+	svc, _ := s.acpService()
+	_, err := svc.SteerAgentRun(context.Background(), runID, "  ")
+	s.ErrorIs(err, agent.ErrInvalidRequest)
+}
+
+func (s *AgentServiceTestSuite) TestSteerAgentRun_ProviderWithoutControl() {
+	s.repo.On("Get", mock.Anything, runID).Return(&greysealv1.AgentRun{Uuid: runID, Provider: "aider", Status: "running", SessionId: "s"}, nil)
+	_, err := s.svc.SteerAgentRun(context.Background(), runID, "more")
+	s.ErrorIs(err, agent.ErrControlUnsupported)
+}
+
+func (s *AgentServiceTestSuite) TestCancelAgentRun_PassesReason() {
+	svc, r := s.acpService()
+	s.repo.On("Get", mock.Anything, runID).Return(runningACP(), nil)
+	r.MockSessionController.On("CancelSession", mock.Anything, "sess-acp-1", "wrong ticket").Return(nil)
+
+	run, err := svc.CancelAgentRun(context.Background(), runID, "wrong ticket")
+	s.Require().NoError(err)
+	s.Equal(runID, run.GetUuid())
+	// The watcher records the stop; the service doesn't race it.
+	s.repo.AssertNotCalled(s.T(), "Update", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (s *AgentServiceTestSuite) TestCancelAgentRun_FinishedRunFails() {
+	svc, _ := s.acpService()
+	done := runningACP()
+	done.Status = "terminated"
+	s.repo.On("Get", mock.Anything, runID).Return(done, nil)
+	_, err := svc.CancelAgentRun(context.Background(), runID, "late")
+	s.ErrorIs(err, agent.ErrRunFinished)
+}
+
+func (s *AgentServiceTestSuite) TestCancelAgentRun_RunnerError() {
+	svc, r := s.acpService()
+	s.repo.On("Get", mock.Anything, runID).Return(runningACP(), nil)
+	r.MockSessionController.On("CancelSession", mock.Anything, "sess-acp-1", "x").Return(errors.New("pipe closed"))
+	_, err := svc.CancelAgentRun(context.Background(), runID, "x")
+	s.Error(err)
+	s.NotErrorIs(err, agent.ErrRunFinished)
+}
+
+func (s *AgentServiceTestSuite) TestGetAgentRunHandoff() {
+	run := runningACP()
+	run.Handoff = "# Handoff"
+	run.HandoffStatus = "written"
+	s.repo.On("Get", mock.Anything, runID).Return(run, nil)
+	got, err := s.svc.GetAgentRunHandoff(context.Background(), runID)
+	s.Require().NoError(err)
+	s.Equal("# Handoff", got.GetHandoff())
+	s.Equal("written", got.GetHandoffStatus())
+}

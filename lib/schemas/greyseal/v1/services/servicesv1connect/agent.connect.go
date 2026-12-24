@@ -45,6 +45,15 @@ const (
 	// AgentServiceStreamAgentRunProcedure is the fully-qualified name of the AgentService's
 	// StreamAgentRun RPC.
 	AgentServiceStreamAgentRunProcedure = "/schemas.greyseal.services.v1.AgentService/StreamAgentRun"
+	// AgentServiceSteerAgentRunProcedure is the fully-qualified name of the AgentService's
+	// SteerAgentRun RPC.
+	AgentServiceSteerAgentRunProcedure = "/schemas.greyseal.services.v1.AgentService/SteerAgentRun"
+	// AgentServiceCancelAgentRunProcedure is the fully-qualified name of the AgentService's
+	// CancelAgentRun RPC.
+	AgentServiceCancelAgentRunProcedure = "/schemas.greyseal.services.v1.AgentService/CancelAgentRun"
+	// AgentServiceGetAgentRunHandoffProcedure is the fully-qualified name of the AgentService's
+	// GetAgentRunHandoff RPC.
+	AgentServiceGetAgentRunHandoffProcedure = "/schemas.greyseal.services.v1.AgentService/GetAgentRunHandoff"
 )
 
 // AgentServiceClient is a client for the schemas.greyseal.services.v1.AgentService service.
@@ -60,6 +69,17 @@ type AgentServiceClient interface {
 	// StreamAgentRun streams events for a run as they occur, until the run
 	// reaches a terminal status.
 	StreamAgentRun(context.Context, *connect.Request[services.StreamAgentRunRequest]) (*connect.ServerStreamForClient[services.AgentRunEvent], error)
+	// SteerAgentRun sends the running agent another prompt. The turn in
+	// progress is cancelled and the agent continues with the message. Fails
+	// with FAILED_PRECONDITION once the run has finished, and UNIMPLEMENTED
+	// for providers that can't be steered (only "acp:<agent>" can).
+	SteerAgentRun(context.Context, *connect.Request[services.SteerAgentRunRequest]) (*connect.Response[services.SteerAgentRunResponse], error)
+	// CancelAgentRun stops a running run and records the reason as its
+	// stop_detail; the run ends with stop_reason "cancelled". Fails with
+	// FAILED_PRECONDITION once the run has finished.
+	CancelAgentRun(context.Context, *connect.Request[services.CancelAgentRunRequest]) (*connect.Response[services.CancelAgentRunResponse], error)
+	// GetAgentRunHandoff returns the run's handoff and its status.
+	GetAgentRunHandoff(context.Context, *connect.Request[services.GetAgentRunHandoffRequest]) (*connect.Response[services.GetAgentRunHandoffResponse], error)
 }
 
 // NewAgentServiceClient constructs a client for the schemas.greyseal.services.v1.AgentService
@@ -97,15 +117,36 @@ func NewAgentServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(agentServiceMethods.ByName("StreamAgentRun")),
 			connect.WithClientOptions(opts...),
 		),
+		steerAgentRun: connect.NewClient[services.SteerAgentRunRequest, services.SteerAgentRunResponse](
+			httpClient,
+			baseURL+AgentServiceSteerAgentRunProcedure,
+			connect.WithSchema(agentServiceMethods.ByName("SteerAgentRun")),
+			connect.WithClientOptions(opts...),
+		),
+		cancelAgentRun: connect.NewClient[services.CancelAgentRunRequest, services.CancelAgentRunResponse](
+			httpClient,
+			baseURL+AgentServiceCancelAgentRunProcedure,
+			connect.WithSchema(agentServiceMethods.ByName("CancelAgentRun")),
+			connect.WithClientOptions(opts...),
+		),
+		getAgentRunHandoff: connect.NewClient[services.GetAgentRunHandoffRequest, services.GetAgentRunHandoffResponse](
+			httpClient,
+			baseURL+AgentServiceGetAgentRunHandoffProcedure,
+			connect.WithSchema(agentServiceMethods.ByName("GetAgentRunHandoff")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // agentServiceClient implements AgentServiceClient.
 type agentServiceClient struct {
-	runAgentTask   *connect.Client[services.RunAgentTaskRequest, services.RunAgentTaskResponse]
-	getAgentRun    *connect.Client[services.GetAgentRunRequest, services.GetAgentRunResponse]
-	listAgentRuns  *connect.Client[services.ListAgentRunsRequest, services.ListAgentRunsResponse]
-	streamAgentRun *connect.Client[services.StreamAgentRunRequest, services.AgentRunEvent]
+	runAgentTask       *connect.Client[services.RunAgentTaskRequest, services.RunAgentTaskResponse]
+	getAgentRun        *connect.Client[services.GetAgentRunRequest, services.GetAgentRunResponse]
+	listAgentRuns      *connect.Client[services.ListAgentRunsRequest, services.ListAgentRunsResponse]
+	streamAgentRun     *connect.Client[services.StreamAgentRunRequest, services.AgentRunEvent]
+	steerAgentRun      *connect.Client[services.SteerAgentRunRequest, services.SteerAgentRunResponse]
+	cancelAgentRun     *connect.Client[services.CancelAgentRunRequest, services.CancelAgentRunResponse]
+	getAgentRunHandoff *connect.Client[services.GetAgentRunHandoffRequest, services.GetAgentRunHandoffResponse]
 }
 
 // RunAgentTask calls schemas.greyseal.services.v1.AgentService.RunAgentTask.
@@ -128,6 +169,21 @@ func (c *agentServiceClient) StreamAgentRun(ctx context.Context, req *connect.Re
 	return c.streamAgentRun.CallServerStream(ctx, req)
 }
 
+// SteerAgentRun calls schemas.greyseal.services.v1.AgentService.SteerAgentRun.
+func (c *agentServiceClient) SteerAgentRun(ctx context.Context, req *connect.Request[services.SteerAgentRunRequest]) (*connect.Response[services.SteerAgentRunResponse], error) {
+	return c.steerAgentRun.CallUnary(ctx, req)
+}
+
+// CancelAgentRun calls schemas.greyseal.services.v1.AgentService.CancelAgentRun.
+func (c *agentServiceClient) CancelAgentRun(ctx context.Context, req *connect.Request[services.CancelAgentRunRequest]) (*connect.Response[services.CancelAgentRunResponse], error) {
+	return c.cancelAgentRun.CallUnary(ctx, req)
+}
+
+// GetAgentRunHandoff calls schemas.greyseal.services.v1.AgentService.GetAgentRunHandoff.
+func (c *agentServiceClient) GetAgentRunHandoff(ctx context.Context, req *connect.Request[services.GetAgentRunHandoffRequest]) (*connect.Response[services.GetAgentRunHandoffResponse], error) {
+	return c.getAgentRunHandoff.CallUnary(ctx, req)
+}
+
 // AgentServiceHandler is an implementation of the schemas.greyseal.services.v1.AgentService
 // service.
 type AgentServiceHandler interface {
@@ -142,6 +198,17 @@ type AgentServiceHandler interface {
 	// StreamAgentRun streams events for a run as they occur, until the run
 	// reaches a terminal status.
 	StreamAgentRun(context.Context, *connect.Request[services.StreamAgentRunRequest], *connect.ServerStream[services.AgentRunEvent]) error
+	// SteerAgentRun sends the running agent another prompt. The turn in
+	// progress is cancelled and the agent continues with the message. Fails
+	// with FAILED_PRECONDITION once the run has finished, and UNIMPLEMENTED
+	// for providers that can't be steered (only "acp:<agent>" can).
+	SteerAgentRun(context.Context, *connect.Request[services.SteerAgentRunRequest]) (*connect.Response[services.SteerAgentRunResponse], error)
+	// CancelAgentRun stops a running run and records the reason as its
+	// stop_detail; the run ends with stop_reason "cancelled". Fails with
+	// FAILED_PRECONDITION once the run has finished.
+	CancelAgentRun(context.Context, *connect.Request[services.CancelAgentRunRequest]) (*connect.Response[services.CancelAgentRunResponse], error)
+	// GetAgentRunHandoff returns the run's handoff and its status.
+	GetAgentRunHandoff(context.Context, *connect.Request[services.GetAgentRunHandoffRequest]) (*connect.Response[services.GetAgentRunHandoffResponse], error)
 }
 
 // NewAgentServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -175,6 +242,24 @@ func NewAgentServiceHandler(svc AgentServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(agentServiceMethods.ByName("StreamAgentRun")),
 		connect.WithHandlerOptions(opts...),
 	)
+	agentServiceSteerAgentRunHandler := connect.NewUnaryHandler(
+		AgentServiceSteerAgentRunProcedure,
+		svc.SteerAgentRun,
+		connect.WithSchema(agentServiceMethods.ByName("SteerAgentRun")),
+		connect.WithHandlerOptions(opts...),
+	)
+	agentServiceCancelAgentRunHandler := connect.NewUnaryHandler(
+		AgentServiceCancelAgentRunProcedure,
+		svc.CancelAgentRun,
+		connect.WithSchema(agentServiceMethods.ByName("CancelAgentRun")),
+		connect.WithHandlerOptions(opts...),
+	)
+	agentServiceGetAgentRunHandoffHandler := connect.NewUnaryHandler(
+		AgentServiceGetAgentRunHandoffProcedure,
+		svc.GetAgentRunHandoff,
+		connect.WithSchema(agentServiceMethods.ByName("GetAgentRunHandoff")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/schemas.greyseal.services.v1.AgentService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case AgentServiceRunAgentTaskProcedure:
@@ -185,6 +270,12 @@ func NewAgentServiceHandler(svc AgentServiceHandler, opts ...connect.HandlerOpti
 			agentServiceListAgentRunsHandler.ServeHTTP(w, r)
 		case AgentServiceStreamAgentRunProcedure:
 			agentServiceStreamAgentRunHandler.ServeHTTP(w, r)
+		case AgentServiceSteerAgentRunProcedure:
+			agentServiceSteerAgentRunHandler.ServeHTTP(w, r)
+		case AgentServiceCancelAgentRunProcedure:
+			agentServiceCancelAgentRunHandler.ServeHTTP(w, r)
+		case AgentServiceGetAgentRunHandoffProcedure:
+			agentServiceGetAgentRunHandoffHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -208,4 +299,16 @@ func (UnimplementedAgentServiceHandler) ListAgentRuns(context.Context, *connect.
 
 func (UnimplementedAgentServiceHandler) StreamAgentRun(context.Context, *connect.Request[services.StreamAgentRunRequest], *connect.ServerStream[services.AgentRunEvent]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("schemas.greyseal.services.v1.AgentService.StreamAgentRun is not implemented"))
+}
+
+func (UnimplementedAgentServiceHandler) SteerAgentRun(context.Context, *connect.Request[services.SteerAgentRunRequest]) (*connect.Response[services.SteerAgentRunResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("schemas.greyseal.services.v1.AgentService.SteerAgentRun is not implemented"))
+}
+
+func (UnimplementedAgentServiceHandler) CancelAgentRun(context.Context, *connect.Request[services.CancelAgentRunRequest]) (*connect.Response[services.CancelAgentRunResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("schemas.greyseal.services.v1.AgentService.CancelAgentRun is not implemented"))
+}
+
+func (UnimplementedAgentServiceHandler) GetAgentRunHandoff(context.Context, *connect.Request[services.GetAgentRunHandoffRequest]) (*connect.Response[services.GetAgentRunHandoffResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("schemas.greyseal.services.v1.AgentService.GetAgentRunHandoff is not implemented"))
 }

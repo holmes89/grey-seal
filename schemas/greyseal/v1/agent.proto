@@ -9,9 +9,10 @@ import "google/protobuf/timestamp.proto";
 message AgentRun {
   string uuid = 1;
 
-  // provider: "aider" (code-editing runs in disposable containers) or
+  // provider: "aider" (code-editing runs in disposable containers),
   // "ollama:<model>" (in-process tool-calling runs, e.g. design → draft
-  // tickets, with tools supplied over MCP).
+  // tickets, with tools supplied over MCP) or "acp:<agent>" (an ACP agent
+  // such as "acp:opencode" in the run's sandbox).
   string provider = 2;
 
   // repo_url is set for "aider" runs; empty for "ollama:<model>" runs, which
@@ -33,4 +34,28 @@ message AgentRun {
 
   google.protobuf.Timestamp created_at = 8;
   google.protobuf.Timestamp updated_at = 9;
+
+  // ticket_uuid is the Rabbit ticket the run works on, when it has one.
+  string ticket_uuid = 10;
+
+  // isolation is where the run executes: "container" (the run's sandbox) or
+  // "host" (only when explicitly requested). Empty for in-process
+  // "ollama:<model>" runs, which have no workspace.
+  string isolation = 11;
+
+  // stop_reason says why an "acp:<agent>" run ended: "finished",
+  // "cancelled", "loop_guard", "policy", "timeout" or "error". Empty while
+  // the run is going, and for providers that don't report one.
+  string stop_reason = 12;
+
+  // stop_detail explains stop_reason in a line: the cancel reason, the call
+  // the loop guard stopped, the policy refusal or the error.
+  string stop_detail = 13;
+
+  // handoff is the run's redacted evidence handoff (markdown), once written.
+  string handoff = 14;
+
+  // handoff_status tracks the handoff: empty until the run has one, then
+  // the state the handoff publisher records.
+  string handoff_status = 15;
 }

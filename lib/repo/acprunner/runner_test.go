@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,9 +28,13 @@ type replayLauncher struct {
 	checkout string
 	conn     *acptest.Conn
 	spec     acprunner.LaunchSpec
+	gate     chan struct{} // when set, Launch waits for it to close
 }
 
 func (l *replayLauncher) Launch(_ context.Context, spec acprunner.LaunchSpec) (*acprunner.Process, error) {
+	if l.gate != nil {
+		<-l.gate
+	}
 	l.spec = spec
 	l.conn = acptest.Pipe(l.t, l.fx)
 	return &acprunner.Process{
@@ -91,14 +96,27 @@ func TestRunnerSuite(t *testing.T) {
 }
 
 func (s *RunnerSuite) replay(name string, opts ...acprunner.Option) run {
+	return s.replayWith(name, replayHooks{}, opts...)
+}
+
+// replayHooks lets a test act on a run while it replays.
+type replayHooks struct {
+	gate       chan struct{} // holds the launch until closed
+	afterStart func(r *acprunner.SessionRunner, l *replayLauncher, id string)
+}
+
+func (s *RunnerSuite) replayWith(name string, h replayHooks, opts ...acprunner.Option) run {
 	t := s.T()
 	fx, err := acptest.Load(name)
 	s.Require().NoError(err)
-	l := &replayLauncher{t: t, fx: fx, checkout: t.TempDir()}
+	l := &replayLauncher{t: t, fx: fx, checkout: t.TempDir(), gate: h.gate}
 	r := acprunner.NewSessionRunner(l, zap.NewNop(), opts...)
 
 	id, err := r.StartSession(context.Background(), agentsvc.RunAgentTaskRequest{Provider: "acp:opencode", TaskDescription: "the brief"})
 	s.Require().NoError(err)
+	if h.afterStart != nil {
+		h.afterStart(r, l, id)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -400,4 +418,178 @@ func (s *RunnerSuite) TestUnresponsiveAgentTimesOut() {
 	case <-time.After(5 * time.Second):
 		s.Fail("the agent was not stopped")
 	}
+}
+
+// onFirstPermission runs an action (handed over once the session ID is
+// known) inside the first permission request, while the turn is held open
+// waiting for the answer, then allows everything.
+type onFirstPermission struct {
+	acprunner.AllowAll
+	action chan func()
+	done   chan struct{} // closed once the action has run
+	once   sync.Once
+}
+
+func newOnFirstPermission() *onFirstPermission {
+	return &onFirstPermission{action: make(chan func(), 1), done: make(chan struct{})}
+}
+
+func (p *onFirstPermission) Permission(context.Context, acprunner.ToolCall) acprunner.Decision {
+	p.once.Do(func() {
+		(<-p.action)()
+		close(p.done)
+	})
+	return acprunner.Decision{Allow: true}
+}
+
+// wait blocks until the action has run: the run can end while the held
+// permission request is still inside it.
+func (p *onFirstPermission) wait(s *RunnerSuite) {
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+		s.FailNow("the first permission request never came")
+	}
+}
+
+func waitFor(cond func() bool) bool {
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return false
+}
+
+func promptTexts(raw json.RawMessage) []string {
+	var p struct {
+		Prompt []struct {
+			Text string `json:"text"`
+		} `json:"prompt"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	out := make([]string, 0, len(p.Prompt))
+	for _, b := range p.Prompt {
+		out = append(out, b.Text)
+	}
+	return out
+}
+
+// Steering mid-turn (run D, held at its first permission request): the turn
+// is cancelled, the pending permission is answered cancelled, and the agent
+// gets the message as a second session/prompt. The run goes on to finish.
+func (s *RunnerSuite) TestSteerInterruptsTurnAndPromptsAgain() {
+	pol := newOnFirstPermission()
+	var steerErr error
+	var cancelSeen bool
+	r := s.replayWith(acptest.RunClientTimeout, replayHooks{afterStart: func(r *acprunner.SessionRunner, l *replayLauncher, id string) {
+		pol.action <- func() {
+			steerErr = r.SteerSession(context.Background(), id, "use the parser package instead")
+			cancelSeen = waitFor(func() bool { return l.conn.Agent.Cancels() >= 1 })
+		}
+	}}, acprunner.WithPolicy(pol))
+	pol.wait(s)
+
+	s.Require().NoError(steerErr)
+	s.True(cancelSeen, "the steer sent session/cancel")
+	s.Equal(agentsvc.StopReasonFinished, r.stop)
+
+	prompts := r.l.conn.Agent.Prompts()
+	s.Require().Len(prompts, 2)
+	s.Equal([]string{"the brief"}, promptTexts(prompts[0]))
+	s.Equal([]string{"use the parser package instead"}, promptTexts(prompts[1]))
+	s.Empty(r.l.conn.Agent.Answers(), "the held permission was answered cancelled, not allowed")
+
+	steered := r.ofType(agentsvc.EventSteered)
+	s.Require().Len(steered, 1)
+	s.Equal("use the parser package instead", steered[0].Message)
+	s.Empty(r.ofType(agentsvc.EventPolicy))
+	s.Empty(r.ofType(agentsvc.EventGuard))
+
+	_, detail, err := r.r.SessionStop(context.Background(), r.id)
+	s.Require().NoError(err)
+	s.Empty(detail)
+}
+
+// Cancelling mid-turn sends session/cancel, ends the run cancelled and
+// records the reason.
+func (s *RunnerSuite) TestCancelRecordsReason() {
+	pol := newOnFirstPermission()
+	var cancelErr error
+	r := s.replayWith(acptest.RunClientTimeout, replayHooks{afterStart: func(r *acprunner.SessionRunner, l *replayLauncher, id string) {
+		pol.action <- func() {
+			cancelErr = r.CancelSession(context.Background(), id, "wrong ticket")
+			waitFor(func() bool { return l.conn.Agent.Cancels() >= 1 })
+		}
+	}}, acprunner.WithPolicy(pol))
+	pol.wait(s)
+
+	s.Require().NoError(cancelErr)
+	s.Equal(agentsvc.StopReasonCancelled, r.stop)
+	s.Equal(1, r.l.conn.Agent.Cancels())
+	s.Len(r.l.conn.Agent.Prompts(), 1)
+	reason, detail, err := r.r.SessionStop(context.Background(), r.id)
+	s.Require().NoError(err)
+	s.Equal(agentsvc.StopReasonCancelled, reason)
+	s.Equal("wrong ticket", detail)
+	last := r.events[len(r.events)-1]
+	s.Equal(agentsvc.EventTerminated, last.Type)
+	s.Equal(agentsvc.StopReasonCancelled, last.Status)
+}
+
+// A steer and a cancel that arrive before the session is set up: the steer
+// joins the brief; the cancel stops the run before any prompt.
+func (s *RunnerSuite) TestSteerBeforeSessionJoinsBrief() {
+	gate := make(chan struct{})
+	r := s.replayWith(acptest.RunNoTools, replayHooks{gate: gate, afterStart: func(r *acprunner.SessionRunner, _ *replayLauncher, id string) {
+		s.Require().NoError(r.SteerSession(context.Background(), id, "and keep it short"))
+		close(gate)
+	}})
+	s.Equal(agentsvc.StopReasonFinished, r.stop)
+	prompts := r.l.conn.Agent.Prompts()
+	s.Require().Len(prompts, 1)
+	s.Equal([]string{"the brief", "and keep it short"}, promptTexts(prompts[0]))
+}
+
+func (s *RunnerSuite) TestCancelBeforeSessionSendsNoPrompt() {
+	gate := make(chan struct{})
+	r := s.replayWith(acptest.RunNoTools, replayHooks{gate: gate, afterStart: func(r *acprunner.SessionRunner, _ *replayLauncher, id string) {
+		s.Require().NoError(r.CancelSession(context.Background(), id, "not needed"))
+		close(gate)
+	}})
+	s.Equal(agentsvc.StopReasonCancelled, r.stop)
+	s.Empty(r.l.conn.Agent.Prompts())
+	_, detail, err := r.r.SessionStop(context.Background(), r.id)
+	s.Require().NoError(err)
+	s.Equal("not needed", detail)
+}
+
+func (s *RunnerSuite) TestSteerOrCancelAfterFinishFails() {
+	r := s.replay(acptest.RunAllowAll)
+	s.Equal(agentsvc.StopReasonFinished, r.stop)
+	ctx := context.Background()
+	s.ErrorIs(r.r.SteerSession(ctx, r.id, "more"), agentsvc.ErrRunFinished)
+	s.ErrorIs(r.r.CancelSession(ctx, r.id, "late"), agentsvc.ErrRunFinished)
+	reason, detail, err := r.r.SessionStop(ctx, r.id)
+	s.Require().NoError(err)
+	s.Equal(agentsvc.StopReasonFinished, reason)
+	s.Empty(detail)
+	s.Error(r.r.SteerSession(ctx, "no-such-session", "x"))
+}
+
+// Stop details for the guard and the policy name what stopped the run.
+func (s *RunnerSuite) TestStopDetails() {
+	ctx := context.Background()
+	r := s.replay(acptest.LoopRepeat)
+	_, detail, err := r.r.SessionStop(ctx, r.id)
+	s.Require().NoError(err)
+	s.Contains(detail, `repeated (2 times)`)
+
+	r = s.replay(acptest.RunProtectedReject, acprunner.WithPolicy(protectFeatures{}))
+	reason, detail, err := r.r.SessionStop(ctx, r.id)
+	s.Require().NoError(err)
+	s.Equal(agentsvc.StopReasonPolicy, reason)
+	s.Contains(detail, "features/ is protected")
 }

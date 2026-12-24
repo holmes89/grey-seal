@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 
 	"github.com/holmes89/archaea/base"
 	greysealv1 "github.com/holmes89/grey-seal/lib/schemas/greyseal/v1"
@@ -31,7 +32,33 @@ type AgentService interface {
 	// streaming. Returns once the run reaches a terminal status or ctx is
 	// canceled.
 	StreamAgentRun(ctx context.Context, runUUID string, stream func(event AgentRunEvent) error) error
+
+	// SteerAgentRun sends a running run's agent another prompt: the turn in
+	// progress is cancelled and the agent continues with message. Returns
+	// ErrRunFinished once the run has ended and ErrControlUnsupported for a
+	// provider whose runner can't be steered.
+	SteerAgentRun(ctx context.Context, runUUID, message string) (*greysealv1.AgentRun, error)
+
+	// CancelAgentRun stops a running run and records reason as its
+	// stop_detail; the run ends with stop_reason "cancelled". Same errors as
+	// SteerAgentRun.
+	CancelAgentRun(ctx context.Context, runUUID, reason string) (*greysealv1.AgentRun, error)
+
+	// GetAgentRunHandoff returns the run, whose handoff and handoff_status
+	// carry the handoff.
+	GetAgentRunHandoff(ctx context.Context, runUUID string) (*greysealv1.AgentRun, error)
 }
+
+var (
+	// ErrRunFinished: the run has ended, so it can't be steered or
+	// cancelled.
+	ErrRunFinished = errors.New("agent run has finished")
+	// ErrControlUnsupported: the run's provider can't be steered or
+	// cancelled (only "acp:<agent>" runs can).
+	ErrControlUnsupported = errors.New("agent run's provider does not support steering or cancelling")
+	// ErrInvalidRequest: a required argument is missing.
+	ErrInvalidRequest = errors.New("invalid agent run request")
+)
 
 // RunAgentTaskRequest describes a new agent run.
 type RunAgentTaskRequest struct {
@@ -62,6 +89,8 @@ type RunAgentTaskRequest struct {
 	// before becoming the real PushBranch. Empty means a random
 	// "agent/<uuid>" is generated instead.
 	PushBranchHint string
+	// TicketUUID is the Rabbit ticket the run works on; recorded on the run.
+	TicketUUID string
 }
 
 // AgentRunEvent is one relayed event from a running agent session.
@@ -86,6 +115,7 @@ const (
 	EventPlan       = "agent.plan"
 	EventPolicy     = "agent.policy"
 	EventGuard      = "agent.guard"
+	EventSteered    = "session.steered"
 	EventIdle       = "session.status_idle"
 	EventTerminated = "session.status_terminated"
 )
@@ -121,6 +151,21 @@ type SessionRunner interface {
 	// invoked once per event; returning an error aborts streaming. Returns
 	// once the session reaches a terminal status or ctx is canceled.
 	StreamSession(ctx context.Context, sessionID string, stream func(event AgentRunEvent) error) error
+}
+
+// SessionController is implemented by runners whose sessions can be steered
+// and cancelled, and that report why a session stopped (the ACP runner).
+// The service checks for it on the run's runner.
+type SessionController interface {
+	// SteerSession cancels the turn in progress and prompts the agent with
+	// message. Returns ErrRunFinished once the session has ended.
+	SteerSession(ctx context.Context, sessionID, message string) error
+	// CancelSession ends the session with stop reason "cancelled" and
+	// reason as the detail. Returns ErrRunFinished once it has ended.
+	CancelSession(ctx context.Context, sessionID, reason string) error
+	// SessionStop returns why the session stopped (StopReason*) and a line
+	// of detail; both are "" while it is running.
+	SessionStop(ctx context.Context, sessionID string) (reason, detail string, err error)
 }
 
 // ToolProvider hands out tool sessions for a single agent run. Implemented

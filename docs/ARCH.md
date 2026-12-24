@@ -49,7 +49,7 @@ C4Container
     Container(resourceSvc, "resource.Service", "Go", "Ingest · CRUD — triggers async indexing via KafkaIndexer")
     Container(roleSvc, "role.Service", "Go", "CRUD for system prompt roles")
     Container(cache, "RedisResourceCache", "Go / Redis", "Per-conversation snippet cache keyed greyseal:conv:{uuid}:resources")
-    Container(agentSvc, "agent.Service", "Go", "RunAgentTask · GetAgentRun · StreamAgentRun — watches sessions to completion, opens PR")
+    Container(agentSvc, "agent.Service", "Go", "RunAgentTask · GetAgentRun · StreamAgentRun · SteerAgentRun · CancelAgentRun · GetAgentRunHandoff — watches sessions to completion, opens PR")
     Container(sessionRunner, "managedagents.SessionRunner", "Go / Anthropic SDK", "Starts/polls/streams Managed Agents sessions")
     Container(prOpener, "github.Client", "Go / net-http", "Opens a pull request via the GitHub REST API")
 
@@ -69,7 +69,7 @@ C4Container
   Rel(api, convSvc, "Chat · CRUD")
   Rel(api, resourceSvc, "Ingest · CRUD")
   Rel(api, roleSvc, "CRUD")
-  Rel(api, agentSvc, "RunAgentTask · GetAgentRun · StreamAgentRun")
+  Rel(api, agentSvc, "RunAgentTask · GetAgentRun · StreamAgentRun · SteerAgentRun · CancelAgentRun")
   Rel(convSvc, cache, "Cache-first context lookup")
   Rel(convSvc, shrike, "Hybrid search with EntityUUIDs filter")
   Rel(convSvc, ollama, "Streaming completion")
@@ -208,7 +208,21 @@ Guard state lives under `greyseal:run:<session>:calls` and `greyseal:run:<sessio
 
 The run ends on the prompt's stop reason. The final `session.status_terminated` carries the stop reason (`finished`, `cancelled`, `loop_guard`, `policy`, `timeout`, `error`). A guard trip counts as `loop_guard`, and a `cancelled` after a refusal counts as `policy`. Recorded sessions in `lib/repo/acptest` replay it in tests. It is enabled with `agent.WithACPRunner` and not yet wired in `cmd/api`: there is no sandbox launcher yet, and ACP agents never run on the host.
 
-The route registers when at least one provider is configured. State is persisted in the `agent_runs` table (`uuid`, `provider`, `repo_url` — empty for `ollama:` runs, `status`, `session_id`, `pr_url`, `error`, `created_at`, `updated_at`).
+ACP runs can be steered and cancelled; the runner implements `agent.SessionController`.
+
+- **`SteerAgentRun`** cancels the turn in progress and answers its pending permission requests with `cancelled`. It then sends the message as another `session/prompt` and emits `session.steered`. A steer that arrives before `session/new` joins the brief.
+- **`CancelAgentRun`** sends `session/cancel`. The run ends with `stop_reason` `cancelled` and the reason as its `stop_detail`.
+- **Errors:** a run that has finished gets `FAILED_PRECONDITION`, and other providers get `UNIMPLEMENTED`.
+- **Recording the stop:** the watcher copies the runner's stop reason and detail onto the run once the session has terminated.
+
+The route registers when at least one provider is configured. State is persisted in the `agent_runs` table:
+
+- `uuid`, `provider`, `repo_url` (empty for `ollama:` runs), `status`, `session_id`, `pr_url`, `error`, `created_at`, `updated_at`
+- **Workbench fields:** `ticket_uuid`, and `isolation`, which is `container` for `aider` and `acp:` runs and empty for `ollama:`
+- `stop_reason` and `stop_detail`, set for `acp:` runs
+- `handoff` and `handoff_status`, empty until the handoff tickets write them
+
+`GetAgentRunHandoff` returns the two handoff fields.
 
 ### Task service (`lib/greyseal/task/`)
 

@@ -201,6 +201,57 @@ func (r *SessionRunner) StopReason(sessionID string) (string, error) {
 	return s.stopReason, nil
 }
 
+var _ agentsvc.SessionController = (*SessionRunner)(nil)
+
+// SteerSession cancels the turn in progress and prompts the agent with
+// message once it has ended (a second session/prompt). A message sent
+// before the session is set up joins the brief. Returns
+// agent.ErrRunFinished once the run is stopping.
+func (r *SessionRunner) SteerSession(_ context.Context, sessionID, message string) error {
+	s, err := r.session(sessionID)
+	if err != nil {
+		return err
+	}
+	cancel, err := s.requestSteer(message)
+	if err != nil {
+		return err
+	}
+	if cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+// CancelSession sends session/cancel and ends the run with stop reason
+// cancelled and reason as its detail. Returns agent.ErrRunFinished once the
+// run has stopped.
+func (r *SessionRunner) CancelSession(_ context.Context, sessionID, reason string) error {
+	s, err := r.session(sessionID)
+	if err != nil {
+		return err
+	}
+	cancel, err := s.requestCancel(reason)
+	if err != nil {
+		return err
+	}
+	if cancel != nil {
+		cancel()
+	}
+	r.logger.Info("acp run cancel requested", zap.String("session_id", sessionID))
+	return nil
+}
+
+// SessionStop returns the run's stop reason and detail, "" while it runs.
+func (r *SessionRunner) SessionStop(_ context.Context, sessionID string) (string, string, error) {
+	s, err := r.session(sessionID)
+	if err != nil {
+		return "", "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopReason, s.stopDetail, nil
+}
+
 // Usage returns the last usage_update the agent sent.
 func (r *SessionRunner) Usage(sessionID string) (Usage, error) {
 	s, err := r.session(sessionID)
@@ -249,19 +300,22 @@ func (r *SessionRunner) run(id, agent string, s *session, req agentsvc.RunAgentT
 	ctx, cancel := context.WithTimeout(context.Background(), r.runTimeout)
 	defer cancel()
 
-	stop, acpStop, err := r.drive(ctx, id, agent, s, req)
+	stop, acpStop, detail, err := r.drive(ctx, id, agent, s, req)
 	if err != nil {
 		r.logger.Error("acp run failed", zap.String("session_id", id), zap.String("stop_reason", stop), zap.Error(err))
 		s.emit(agentsvc.AgentRunEvent{Type: agentsvc.EventMessage, Message: "run failed: " + err.Error(), Status: "error"})
+		if detail == "" {
+			detail = err.Error()
+		}
 	}
-	s.finish(stop, acpStop)
+	s.finish(stop, acpStop, detail)
 	r.logger.Info("acp run finished", zap.String("session_id", id), zap.String("stop_reason", stop), zap.String("acp_stop_reason", acpStop))
 }
 
-func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session, req agentsvc.RunAgentTaskRequest) (stop, acpStop string, err error) {
+func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session, req agentsvc.RunAgentTaskRequest) (stop, acpStop, detail string, err error) {
 	proc, err := r.launcher.Launch(ctx, LaunchSpec{RunID: id, Agent: agent, Request: req})
 	if err != nil {
-		return agentsvc.StopReasonError, "", fmt.Errorf("launch %s: %w", agent, err)
+		return agentsvc.StopReasonError, "", "", fmt.Errorf("launch %s: %w", agent, err)
 	}
 	defer func() {
 		if proc.Stop != nil {
@@ -286,7 +340,7 @@ func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session,
 	}
 	c, err := newGuardedClient(s, r.policy, r.guard, id, proc.Checkout, terms, r.logger)
 	if err != nil {
-		return agentsvc.StopReasonError, "", err
+		return agentsvc.StopReasonError, "", "", err
 	}
 	conn := acp.NewClientSideConnection(c, proc.Stdin, proc.Stdout)
 	// The SDK logs through slog's default logger; its records can carry
@@ -302,54 +356,118 @@ func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session,
 			Terminal: terms != nil,
 		},
 	}); err != nil {
-		return failStop(err, ctx, hctx), "", fmt.Errorf("initialize: %w", err)
+		return failStop(err, ctx, hctx), "", "", fmt.Errorf("initialize: %w", err)
 	}
 	sess, err := conn.NewSession(hctx, acp.NewSessionRequest{Cwd: c.root, McpServers: r.mcpServers()})
 	if err != nil {
-		return failStop(err, ctx, hctx), "", fmt.Errorf("session/new: %w", err)
+		return failStop(err, ctx, hctx), "", "", fmt.Errorf("session/new: %w", err)
 	}
 	s.setACPSession(string(sess.SessionId))
-	s.setCancel(func() {
+	early, cancelled := s.setCancel(func() {
 		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), r.cancelGrace)
 		defer ccancel()
 		if err := conn.Cancel(cctx, acp.CancelNotification{SessionId: sess.SessionId}); err != nil {
 			r.logger.Warn("acp run: session/cancel", zap.String("session_id", id), zap.Error(err))
 		}
 	})
+	if cancelled {
+		_, reason := s.cancelState()
+		return agentsvc.StopReasonCancelled, "", reason, nil
+	}
 
-	resp, err := r.prompt(ctx, conn, sess.SessionId, req.TaskDescription)
-	s.flushMessage()
-	if err != nil {
-		return failStop(err, ctx), "", fmt.Errorf("session/prompt: %w", err)
-	}
-	acpStop = string(resp.StopReason)
-	if s.tripped() != nil {
-		// The guard cancelled the session; whatever the agent answered,
-		// the run stopped on the guard.
-		return agentsvc.StopReasonLoopGuard, acpStop, nil
-	}
-	switch resp.StopReason {
-	case acp.StopReasonEndTurn:
-		s.emit(agentsvc.AgentRunEvent{Type: agentsvc.EventIdle, Status: "idle"})
-		return agentsvc.StopReasonFinished, acpStop, nil
-	case acp.StopReasonCancelled:
-		switch {
-		case ctx.Err() != nil:
-			return agentsvc.StopReasonTimeout, acpStop, nil
-		case s.wasRefused():
-			return agentsvc.StopReasonPolicy, acpStop, nil
-		default:
-			return agentsvc.StopReasonCancelled, acpStop, nil
+	// Steers that arrived before the session was set up join the brief.
+	prompt := append([]string{req.TaskDescription}, early...)
+	for {
+		resp, err := r.prompt(ctx, conn, sess.SessionId, prompt)
+		s.flushMessage()
+		if err != nil {
+			s.nextTurn(false)
+			stop := failStop(err, ctx)
+			return stop, "", r.stopDetail(stop, s, ""), fmt.Errorf("session/prompt: %w", err)
 		}
-	default: // max_tokens, max_turn_requests, refusal
-		return agentsvc.StopReasonError, acpStop, fmt.Errorf("agent stopped: %s", acpStop)
+		acpStop = string(resp.StopReason)
+		refused := s.wasRefused()
+		// A turn ended by a steer's cancel, or a finished turn, goes on
+		// with the queued steer messages. A refusal that cancelled the turn,
+		// the guard and the deadline end the run.
+		mayContinue := s.tripped() == nil && ctx.Err() == nil &&
+			(resp.StopReason == acp.StopReasonEndTurn || (resp.StopReason == acp.StopReasonCancelled && !refused))
+		if msg, ok := s.nextTurn(mayContinue); ok {
+			s.emit(agentsvc.AgentRunEvent{Type: agentsvc.EventSteered, Message: msg})
+			r.logger.Info("acp run steered", zap.String("session_id", id))
+			prompt = []string{msg}
+			continue
+		}
+		stop, err := r.classify(ctx, s, resp.StopReason, refused)
+		return stop, acpStop, r.stopDetail(stop, s, acpStop), err
 	}
 }
 
-// prompt sends the brief and waits for the stop reason. When the run's
-// deadline passes it sends session/cancel and gives the agent cancelGrace
-// to end the turn.
-func (r *SessionRunner) prompt(ctx context.Context, conn *acp.ClientSideConnection, sid acp.SessionId, brief string) (acp.PromptResponse, error) {
+// classify maps a final turn's ACP stop reason to the run's stop reason.
+func (r *SessionRunner) classify(ctx context.Context, s *session, acpStop acp.StopReason, refused bool) (string, error) {
+	if s.tripped() != nil {
+		// The guard cancelled the session; whatever the agent answered,
+		// the run stopped on the guard.
+		return agentsvc.StopReasonLoopGuard, nil
+	}
+	cancelReq, _ := s.cancelState()
+	switch acpStop {
+	case acp.StopReasonEndTurn:
+		if cancelReq {
+			// Cancelled as the turn ended on its own: the run still stops
+			// as cancelled.
+			return agentsvc.StopReasonCancelled, nil
+		}
+		s.emit(agentsvc.AgentRunEvent{Type: agentsvc.EventIdle, Status: "idle"})
+		return agentsvc.StopReasonFinished, nil
+	case acp.StopReasonCancelled:
+		switch {
+		case ctx.Err() != nil:
+			return agentsvc.StopReasonTimeout, nil
+		case cancelReq:
+			return agentsvc.StopReasonCancelled, nil
+		case refused:
+			return agentsvc.StopReasonPolicy, nil
+		default:
+			return agentsvc.StopReasonCancelled, nil
+		}
+	default: // max_tokens, max_turn_requests, refusal
+		return agentsvc.StopReasonError, fmt.Errorf("agent stopped: %s", acpStop)
+	}
+}
+
+// stopDetail is the line recorded with the stop reason.
+func (r *SessionRunner) stopDetail(stop string, s *session, acpStop string) string {
+	switch stop {
+	case agentsvc.StopReasonCancelled:
+		if _, reason := s.cancelState(); reason != "" {
+			return reason
+		}
+		return "cancelled by the agent"
+	case agentsvc.StopReasonLoopGuard:
+		if t := s.tripped(); t != nil {
+			return t.Message()
+		}
+	case agentsvc.StopReasonPolicy:
+		return s.refusalDetail()
+	case agentsvc.StopReasonTimeout:
+		return fmt.Sprintf("run time limit (%s) reached", r.runTimeout)
+	case agentsvc.StopReasonError:
+		if acpStop != "" {
+			return "agent stopped: " + acpStop
+		}
+	}
+	return ""
+}
+
+// prompt sends one prompt (the brief, or a steer message) and waits for the
+// stop reason. When the run's deadline passes it sends session/cancel and
+// gives the agent cancelGrace to end the turn.
+func (r *SessionRunner) prompt(ctx context.Context, conn *acp.ClientSideConnection, sid acp.SessionId, text []string) (acp.PromptResponse, error) {
+	blocks := make([]acp.ContentBlock, 0, len(text))
+	for _, t := range text {
+		blocks = append(blocks, acp.TextBlock(t))
+	}
 	pctx, pcancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer pcancel()
 	type result struct {
@@ -358,7 +476,7 @@ func (r *SessionRunner) prompt(ctx context.Context, conn *acp.ClientSideConnecti
 	}
 	done := make(chan result, 1)
 	go func() {
-		resp, err := conn.Prompt(pctx, acp.PromptRequest{SessionId: sid, Prompt: []acp.ContentBlock{acp.TextBlock(brief)}})
+		resp, err := conn.Prompt(pctx, acp.PromptRequest{SessionId: sid, Prompt: blocks})
 		done <- result{resp, err}
 	}()
 	select {

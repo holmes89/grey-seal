@@ -41,6 +41,6 @@ type ToolCall struct {
 // AllowAll allows everything. Policy hooks are no-ops until GREY-51.
 type AllowAll struct{}
 
-func (AllowAll) Permission(context.Context, ToolCall) Decision       { return Decision{Allow: true} }
-func (AllowAll) Write(context.Context, string) Decision              { return Decision{Allow: true} }
+func (AllowAll) Permission(context.Context, ToolCall) Decision      { return Decision{Allow: true} }
+func (AllowAll) Write(context.Context, string) Decision             { return Decision{Allow: true} }
 func (AllowAll) Command(context.Context, string, []string) Decision { return Decision{Allow: true} }
