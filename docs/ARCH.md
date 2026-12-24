@@ -208,6 +208,15 @@ Guard state lives under `greyseal:run:<session>:calls` and `greyseal:run:<sessio
 
 The run ends on the prompt's stop reason. The final `session.status_terminated` carries the stop reason (`finished`, `cancelled`, `loop_guard`, `policy`, `timeout`, `error`). A guard trip counts as `loop_guard`, and a `cancelled` after a refusal counts as `policy`. Recorded sessions in `lib/repo/acptest` replay it in tests. It is enabled with `agent.WithACPRunner` and not yet wired in `cmd/api`: there is no sandbox launcher yet, and ACP agents never run on the host.
 
+An `acp:opencode` run calls OpenCode Go directly. LiteLLM stays local-only.
+
+- The request's `model` (for example `opencode-go/qwen3.8-max`) is required.
+- `lib/repo/opencodeconfig` renders the run's OpenCode config:
+  - `opencode-go` is the only enabled provider, with its key given as `{env:OPENCODE_GO_API_KEY}`
+  - `permission: {edit: ask, bash: ask, webfetch: deny}`, so every edit and shell command reaches the policy
+  - autoupdate and sharing off
+- The launcher gets the config (`OPENCODE_CONFIG_CONTENT`) and the Go key (`acprunner.WithGoAPIKey`) only as `LaunchSpec.Env`, a run secret. Neither is ever written to a file or a mount.
+
 ACP runs can be steered and cancelled; the runner implements `agent.SessionController`.
 
 - **`SteerAgentRun`** cancels the turn in progress and answers its pending permission requests with `cancelled`. It then sends the message as another `session/prompt` and emits `session.steered`. A steer that arrives before `session/new` joins the brief.

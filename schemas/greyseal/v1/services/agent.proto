@@ -66,6 +66,10 @@ message RunAgentTaskRequest {
   string push_branch = 8;
   // ticket_uuid is the Rabbit ticket the run works on; recorded on the run.
   string ticket_uuid = 9;
+  // model is the model an "acp:opencode" run uses, e.g.
+  // "opencode-go/qwen3.8-max" (later from the role's Honeybee model
+  // profile). Required for "acp:opencode"; unused by other providers.
+  string model = 10;
 }
 
 message RunAgentTaskResponse {

@@ -91,6 +91,9 @@ type RunAgentTaskRequest struct {
 	PushBranchHint string
 	// TicketUUID is the Rabbit ticket the run works on; recorded on the run.
 	TicketUUID string
+	// Model is the model an "acp:opencode" run uses, e.g.
+	// "opencode-go/qwen3.8-max". Required there; unused elsewhere.
+	Model string
 }
 
 // AgentRunEvent is one relayed event from a running agent session.

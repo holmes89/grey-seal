@@ -23,6 +23,11 @@ type LaunchSpec struct {
 	Agent string
 	// Request is the run request (repo, branch, ticket hint).
 	Request agentsvc.RunAgentTaskRequest
+	// Env is added to the agent's environment: for OpenCode, the rendered
+	// config (OPENCODE_CONFIG_CONTENT) and the Go key. It carries run
+	// secrets: the launcher passes it as process or container env only,
+	// never writes it to a file or a mount, and never logs it.
+	Env []string
 }
 
 // CommandFunc builds a command that runs inside the run's sandbox, in cwd,

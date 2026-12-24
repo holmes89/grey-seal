@@ -48,10 +48,10 @@ func (s *AgentHandlerSuite) code(err error) connect.Code {
 
 func (s *AgentHandlerSuite) TestRunAgentTaskPassesTicket() {
 	s.svc.On("RunAgentTask", mock.Anything, mock.MatchedBy(func(r entity.RunAgentTaskRequest) bool {
-		return r.Provider == "acp:opencode" && r.TicketUUID == "ticket-49"
+		return r.Provider == "acp:opencode" && r.TicketUUID == "ticket-49" && r.Model == "opencode-go/qwen3.8-max"
 	})).Return(&v1.AgentRun{Uuid: runID, TicketUuid: "ticket-49", Isolation: "container"}, nil)
 	resp, err := s.client.RunAgentTask(context.Background(), connect.NewRequest(&services.RunAgentTaskRequest{
-		Provider: "acp:opencode", TaskDescription: "brief", TicketUuid: "ticket-49",
+		Provider: "acp:opencode", TaskDescription: "brief", TicketUuid: "ticket-49", Model: "opencode-go/qwen3.8-max",
 	}))
 	s.Require().NoError(err)
 	s.Equal("ticket-49", resp.Msg.GetData().GetTicketUuid())

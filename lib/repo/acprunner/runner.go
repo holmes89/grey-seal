@@ -30,6 +30,7 @@ import (
 
 	agentsvc "github.com/holmes89/grey-seal/lib/greyseal/agent"
 	"github.com/holmes89/grey-seal/lib/greyseal/agent/guard"
+	"github.com/holmes89/grey-seal/lib/repo/opencodeconfig"
 )
 
 // ProviderPrefix selects this runner: provider "acp:<agent>".
@@ -68,6 +69,7 @@ type SessionRunner struct {
 	guard    *guard.Guard
 	agents   map[string]bool
 	mcp      []MCPServer
+	goKey    string // OpenCode Go key, a run secret; never logged
 	logger   *zap.Logger
 
 	runTimeout      time.Duration
@@ -90,6 +92,11 @@ func WithPolicy(p Policy) Option { return func(r *SessionRunner) { r.policy = p 
 // store; pass one over runstate's Redis store when REDIS_URL is set, or nil
 // to turn the guard off.
 func WithGuard(g *guard.Guard) Option { return func(r *SessionRunner) { r.guard = g } }
+
+// WithGoAPIKey sets the OpenCode Go key that "acp:opencode" runs on an
+// opencode-go model receive as a run secret (OPENCODE_GO_API_KEY in the
+// agent's environment).
+func WithGoAPIKey(key string) Option { return func(r *SessionRunner) { r.goKey = key } }
 
 // WithMCPServers sets the MCP servers passed at session/new (Remora).
 func WithMCPServers(servers ...MCPServer) Option {
@@ -143,15 +150,33 @@ func (r *SessionRunner) StartSession(_ context.Context, req agentsvc.RunAgentTas
 	if strings.TrimSpace(req.TaskDescription) == "" {
 		return "", fmt.Errorf("acprunner: task_description (the brief) is required")
 	}
+	env, err := r.agentEnv(agent, req.Model)
+	if err != nil {
+		return "", err
+	}
 	id := uuid.New().String()
 	s := newSession()
 	r.mu.Lock()
 	r.sessions[id] = s
 	r.mu.Unlock()
 
-	r.logger.Info("acp run starting", zap.String("session_id", id), zap.String("agent", agent))
-	go r.run(id, agent, s, req)
+	r.logger.Info("acp run starting", zap.String("session_id", id), zap.String("agent", agent), zap.String("model", req.Model))
+	go r.run(id, agent, s, req, env)
 	return id, nil
+}
+
+// agentEnv renders the agent's config for the requested model. Only
+// OpenCode has one: its config and the Go key travel as env (see
+// opencodeconfig).
+func (r *SessionRunner) agentEnv(agent, model string) ([]string, error) {
+	if agent != "opencode" {
+		return nil, nil
+	}
+	env, err := opencodeconfig.RunEnv(model, r.goKey)
+	if err != nil {
+		return nil, fmt.Errorf("acprunner: %w", err)
+	}
+	return env, nil
 }
 
 func (r *SessionRunner) agentNames() []string {
@@ -296,11 +321,11 @@ func (r *SessionRunner) StreamSession(ctx context.Context, sessionID string, str
 }
 
 // run drives one session from launch to stop reason.
-func (r *SessionRunner) run(id, agent string, s *session, req agentsvc.RunAgentTaskRequest) {
+func (r *SessionRunner) run(id, agent string, s *session, req agentsvc.RunAgentTaskRequest, env []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), r.runTimeout)
 	defer cancel()
 
-	stop, acpStop, detail, err := r.drive(ctx, id, agent, s, req)
+	stop, acpStop, detail, err := r.drive(ctx, id, agent, s, req, env)
 	if err != nil {
 		r.logger.Error("acp run failed", zap.String("session_id", id), zap.String("stop_reason", stop), zap.Error(err))
 		s.emit(agentsvc.AgentRunEvent{Type: agentsvc.EventMessage, Message: "run failed: " + err.Error(), Status: "error"})
@@ -312,8 +337,8 @@ func (r *SessionRunner) run(id, agent string, s *session, req agentsvc.RunAgentT
 	r.logger.Info("acp run finished", zap.String("session_id", id), zap.String("stop_reason", stop), zap.String("acp_stop_reason", acpStop))
 }
 
-func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session, req agentsvc.RunAgentTaskRequest) (stop, acpStop, detail string, err error) {
-	proc, err := r.launcher.Launch(ctx, LaunchSpec{RunID: id, Agent: agent, Request: req})
+func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session, req agentsvc.RunAgentTaskRequest, env []string) (stop, acpStop, detail string, err error) {
+	proc, err := r.launcher.Launch(ctx, LaunchSpec{RunID: id, Agent: agent, Request: req, Env: env})
 	if err != nil {
 		return agentsvc.StopReasonError, "", "", fmt.Errorf("launch %s: %w", agent, err)
 	}
