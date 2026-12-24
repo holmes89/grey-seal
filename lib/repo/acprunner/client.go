@@ -192,6 +192,15 @@ func (c *client) RequestPermission(ctx context.Context, p acp.RequestPermissionR
 	}
 
 	d := c.policy.Permission(ctx, call)
+	if c.s.interrupted() {
+		// A steer or cancel has cancelled the turn: per ACP, answer the
+		// turn's pending permission requests with cancelled. Not a policy
+		// refusal, and not a failed attempt.
+		c.s.markRejected(call.ID)
+		return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{
+			Cancelled: &acp.RequestPermissionOutcomeCancelled{},
+		}}, nil
+	}
 	if trip := c.s.tripped(); trip != nil {
 		// The guard already stopped the run: nothing more runs.
 		d = Decision{Reason: "loop guard: " + trip.Reason}

@@ -139,13 +139,15 @@ func (srv *agentService) runAiderTask(ctx context.Context, req RunAgentTaskReque
 
 	now := timestamppb.New(time.Now())
 	run := &greysealv1.AgentRun{
-		Uuid:      runUUID,
-		Provider:  req.Provider,
-		RepoUrl:   req.RepoURL,
-		Status:    "running",
-		SessionId: sessionID,
-		CreatedAt: now,
-		UpdatedAt: now,
+		Uuid:       runUUID,
+		Provider:   req.Provider,
+		RepoUrl:    req.RepoURL,
+		Status:     "running",
+		SessionId:  sessionID,
+		TicketUuid: req.TicketUUID,
+		Isolation:  IsolationContainer, // Aider runs in a disposable container
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 	if err := srv.repo.Create(ctx, run); err != nil {
 		srv.logger.Error("failed to persist agent run", zap.Error(err))
@@ -189,11 +191,12 @@ func (srv *agentService) runOllamaTask(ctx context.Context, req RunAgentTaskRequ
 	run := &greysealv1.AgentRun{
 		Uuid:      runUUID,
 		Provider:  req.Provider,
-		RepoUrl:   "", // no repo — orchestration run
-		Status:    "running",
-		SessionId: sessionID,
-		CreatedAt: now,
-		UpdatedAt: now,
+		RepoUrl:    "", // no repo — orchestration run
+		Status:     "running",
+		SessionId:  sessionID,
+		TicketUuid: req.TicketUUID,
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 	if err := srv.repo.Create(ctx, run); err != nil {
 		srv.logger.Error("failed to persist agent run", zap.Error(err))
@@ -211,6 +214,12 @@ func (srv *agentService) runOllamaTask(ctx context.Context, req RunAgentTaskRequ
 
 	return run, nil
 }
+
+// IsolationContainer and IsolationHost are AgentRun.isolation values.
+const (
+	IsolationContainer = "container"
+	IsolationHost      = "host"
+)
 
 // acpProviderPrefix selects the ACP runner: "acp:<agent>", e.g. "acp:opencode".
 const acpProviderPrefix = "acp:"
@@ -235,11 +244,14 @@ func (srv *agentService) runACPTask(ctx context.Context, req RunAgentTaskRequest
 
 	now := timestamppb.New(time.Now())
 	run := &greysealv1.AgentRun{
-		Uuid:      runUUID,
-		Provider:  req.Provider,
-		RepoUrl:   req.RepoURL,
-		Status:    "running",
-		SessionId: sessionID,
+		Uuid:       runUUID,
+		Provider:   req.Provider,
+		RepoUrl:    req.RepoURL,
+		Status:     "running",
+		SessionId:  sessionID,
+		TicketUuid: req.TicketUUID,
+		// The ACP agent runs in the run's sandbox container (GREY-46).
+		Isolation: IsolationContainer,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -375,6 +387,7 @@ func (srv *agentService) applyStatus(ctx context.Context, p watchParams, status,
 
 	run.Status = status
 	run.UpdatedAt = timestamppb.New(time.Now())
+	srv.recordStop(ctx, p.runner, run)
 
 	// A PR is opened only for a real GitHub repo run. Skipped when:
 	//   - repoURL is empty — an "ollama:<model>" orchestration run has no repo;
@@ -463,6 +476,7 @@ func (srv *agentService) GetAgentRun(ctx context.Context, runUUID string) (*grey
 
 	run.Status = status
 	run.UpdatedAt = timestamppb.New(time.Now())
+	srv.recordStop(ctx, runner, run)
 	if err := srv.repo.Update(ctx, runUUID, run); err != nil {
 		srv.logger.Warn("failed to persist refreshed agent run status", zap.String("uuid", runUUID), zap.Error(err))
 	}
@@ -492,4 +506,93 @@ func (srv *agentService) StreamAgentRun(ctx context.Context, runUUID string, str
 		return fmt.Errorf("no runner configured for provider %q", run.Provider)
 	}
 	return runner.StreamSession(ctx, run.SessionId, stream)
+}
+
+// recordStop copies a terminated session's stop reason and detail onto the
+// run, for runners that report them.
+func (srv *agentService) recordStop(ctx context.Context, runner SessionRunner, run *greysealv1.AgentRun) {
+	ctl, ok := runner.(SessionController)
+	if !ok || run.Status != "terminated" {
+		return
+	}
+	reason, detail, err := ctl.SessionStop(ctx, run.SessionId)
+	if err != nil {
+		srv.logger.Warn("failed to read agent run stop reason", zap.String("uuid", run.Uuid), zap.Error(err))
+		return
+	}
+	if reason != "" {
+		run.StopReason = reason
+	}
+	if detail != "" {
+		run.StopDetail = detail
+	}
+}
+
+// runFinished reports whether a persisted run has ended.
+func runFinished(run *greysealv1.AgentRun) bool {
+	return run.Status == "terminated" || run.Status == "error"
+}
+
+// controllable loads a run that can still be steered or cancelled, and its
+// runner's controller.
+func (srv *agentService) controllable(ctx context.Context, runUUID string) (*greysealv1.AgentRun, SessionController, error) {
+	run, err := srv.repo.Get(ctx, runUUID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to load agent run: %w", err)
+	}
+	if runFinished(run) {
+		return nil, nil, fmt.Errorf("run %s (stop reason %q): %w", runUUID, run.StopReason, ErrRunFinished)
+	}
+	ctl, ok := srv.runnerFor(run.Provider).(SessionController)
+	if !ok {
+		return nil, nil, fmt.Errorf("provider %q: %w", run.Provider, ErrControlUnsupported)
+	}
+	return run, ctl, nil
+}
+
+func (srv *agentService) SteerAgentRun(ctx context.Context, runUUID, message string) (*greysealv1.AgentRun, error) {
+	if strings.TrimSpace(message) == "" {
+		return nil, fmt.Errorf("%w: message is required", ErrInvalidRequest)
+	}
+	run, ctl, err := srv.controllable(ctx, runUUID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctl.SteerSession(ctx, run.SessionId, message); err != nil {
+		if errors.Is(err, ErrRunFinished) {
+			return nil, fmt.Errorf("run %s: %w", runUUID, ErrRunFinished)
+		}
+		srv.logger.Error("failed to steer agent run", zap.String("uuid", runUUID), zap.Error(err))
+		return nil, fmt.Errorf("failed to steer agent run: %w", err)
+	}
+	// The message itself is not logged: it may carry private content.
+	srv.logger.Info("agent run steered", zap.String("uuid", runUUID))
+	return run, nil
+}
+
+func (srv *agentService) CancelAgentRun(ctx context.Context, runUUID, reason string) (*greysealv1.AgentRun, error) {
+	run, ctl, err := srv.controllable(ctx, runUUID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctl.CancelSession(ctx, run.SessionId, reason); err != nil {
+		if errors.Is(err, ErrRunFinished) {
+			return nil, fmt.Errorf("run %s: %w", runUUID, ErrRunFinished)
+		}
+		srv.logger.Error("failed to cancel agent run", zap.String("uuid", runUUID), zap.Error(err))
+		return nil, fmt.Errorf("failed to cancel agent run: %w", err)
+	}
+	srv.logger.Info("agent run cancel requested", zap.String("uuid", runUUID))
+	// The run's watcher records stop_reason "cancelled" and the reason as
+	// stop_detail once the session has ended. Writing the run here would
+	// race the watcher and could overwrite its terminal status.
+	return run, nil
+}
+
+func (srv *agentService) GetAgentRunHandoff(ctx context.Context, runUUID string) (*greysealv1.AgentRun, error) {
+	run, err := srv.repo.Get(ctx, runUUID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load agent run: %w", err)
+	}
+	return run, nil
 }
