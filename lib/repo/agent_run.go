@@ -21,6 +21,7 @@ var _ agentsvc.AgentRunRepository = (*AgentRunRepo)(nil)
 var agentRunColumns = []string{
 	"uuid", "provider", "repo_url", "status", "session_id", "pr_url", "error", "created_at", "updated_at",
 	"ticket_uuid", "isolation", "stop_reason", "stop_detail", "handoff", "handoff_status",
+	"role", "model", "model_family",
 }
 
 type rowScanner interface {
@@ -46,6 +47,9 @@ func scanRun(row rowScanner) (*greysealv1.AgentRun, error) {
 		&run.StopDetail,
 		&run.Handoff,
 		&run.HandoffStatus,
+		&run.Role,
+		&run.Model,
+		&run.ModelFamily,
 	); err != nil {
 		return nil, err
 	}
@@ -73,6 +77,9 @@ func (r *AgentRunRepo) Create(ctx context.Context, run *greysealv1.AgentRun) err
 			run.StopDetail,
 			run.Handoff,
 			run.HandoffStatus,
+			run.Role,
+			run.Model,
+			run.ModelFamily,
 		).
 		RunWith(r.conn).Exec()
 	return err
@@ -100,8 +107,9 @@ func (r *AgentRunRepo) Update(ctx context.Context, id string, run *greysealv1.Ag
 
 // List returns agent runs newest-first. filter["status"], if present,
 // restricts the result to those status values (e.g. ["running", "idle"] to
-// find in-flight runs) — the only filter currently supported, since it's
-// the one the agent-runs list view actually needs.
+// find in-flight runs), and filter["ticket_uuid"] to runs on those tickets
+// (the model-profile check reads a ticket's earlier runs). No other filter
+// is supported.
 func (r *AgentRunRepo) List(ctx context.Context, cursor string, limit uint, filter map[string][]any) ([]*greysealv1.AgentRun, error) {
 	q := sq.StatementBuilder.
 		PlaceholderFormat(sq.Dollar).
@@ -111,6 +119,9 @@ func (r *AgentRunRepo) List(ctx context.Context, cursor string, limit uint, filt
 
 	if statuses, ok := filter["status"]; ok && len(statuses) > 0 {
 		q = q.Where(sq.Eq{"status": statuses})
+	}
+	if tickets, ok := filter["ticket_uuid"]; ok && len(tickets) > 0 {
+		q = q.Where(sq.Eq{"ticket_uuid": tickets})
 	}
 	if limit > 0 {
 		q = q.Limit(uint64(limit))

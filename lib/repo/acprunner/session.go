@@ -1,6 +1,7 @@
 package acprunner
 
 import (
+	"fmt"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -23,6 +24,8 @@ type session struct {
 	refusals      []string        // every agent.policy message, for the handoff
 	rejected      map[string]bool // tool calls this client rejected
 	trip          *guard.Trip     // set when the loop guard stopped the run
+	capUSD        float64         // the run's spend cap; 0 means none
+	overBudget    string          // set when the spend cap stopped the run
 	cancel        func()          // sends session/cancel; set after session/new
 	stopDetail    string          // a line explaining stopReason
 	lastRefusal   string          // the last agent.policy message
@@ -139,10 +142,35 @@ func (s *session) wasRefused() bool {
 	return len(s.refusals) > 0
 }
 
-func (s *session) setUsage(u Usage) {
+// setUsage records the agent's usage. When the run has a spend cap and the
+// session's cumulative cost reaches it (or is reported in a currency the cap
+// can't be compared with), the run is over budget: agent.budget is emitted
+// and the returned func, when not nil, sends session/cancel.
+func (s *session) setUsage(u Usage, hasCost bool) func() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.usage = u
+	if s.capUSD <= 0 || !hasCost || s.overBudget != "" {
+		return nil
+	}
+	switch {
+	case u.CostCurrency != "" && !strings.EqualFold(u.CostCurrency, "USD"):
+		s.overBudget = fmt.Sprintf("spend is reported in %s; the cap of $%.2f is in USD, so it can't be enforced", u.CostCurrency, s.capUSD)
+	case u.CostAmount >= s.capUSD:
+		s.overBudget = fmt.Sprintf("spent $%.2f of the run's $%.2f cap", u.CostAmount, s.capUSD)
+	default:
+		return nil
+	}
+	s.flushLocked()
+	s.events = append(s.events, agentsvc.AgentRunEvent{Type: agentsvc.EventBudget, Message: s.overBudget})
+	s.notifyLocked()
+	return s.cancel
+}
+
+func (s *session) budgetStop() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.overBudget
 }
 
 func (s *session) setACPSession(id string) {

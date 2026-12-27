@@ -63,6 +63,12 @@ type AgentRun struct {
 	// handoff_status tracks the handoff: empty until the run has one, then
 	// the state the handoff publisher records.
 	HandoffStatus string `protobuf:"bytes,15,opt,name=handoff_status,json=handoffStatus,proto3" json:"handoff_status,omitempty"`
+	// role is the agent role the run played, e.g. "builder" or "inspector".
+	Role string `protobuf:"bytes,16,opt,name=role,proto3" json:"role,omitempty"`
+	// model is the model the run used, e.g. "opencode-go/qwen3.8-max", and
+	// model_family its family under the role's model profile ("qwen").
+	Model         string `protobuf:"bytes,17,opt,name=model,proto3" json:"model,omitempty"`
+	ModelFamily   string `protobuf:"bytes,18,opt,name=model_family,json=modelFamily,proto3" json:"model_family,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -202,11 +208,32 @@ func (x *AgentRun) GetHandoffStatus() string {
 	return ""
 }
 
+func (x *AgentRun) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+func (x *AgentRun) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *AgentRun) GetModelFamily() string {
+	if x != nil {
+		return x.ModelFamily
+	}
+	return ""
+}
+
 var File_schemas_greyseal_v1_agent_proto protoreflect.FileDescriptor
 
 const file_schemas_greyseal_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x1fschemas/greyseal/v1/agent.proto\x12\x13schemas.greyseal.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xf1\x03\n" +
+	"\x1fschemas/greyseal/v1/agent.proto\x12\x13schemas.greyseal.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xbe\x04\n" +
 	"\bAgentRun\x12\x12\n" +
 	"\x04uuid\x18\x01 \x01(\tR\x04uuid\x12\x1a\n" +
 	"\bprovider\x18\x02 \x01(\tR\bprovider\x12\x19\n" +
@@ -229,7 +256,10 @@ const file_schemas_greyseal_v1_agent_proto_rawDesc = "" +
 	"\vstop_detail\x18\r \x01(\tR\n" +
 	"stopDetail\x12\x18\n" +
 	"\ahandoff\x18\x0e \x01(\tR\ahandoff\x12%\n" +
-	"\x0ehandoff_status\x18\x0f \x01(\tR\rhandoffStatusB\xd5\x01\n" +
+	"\x0ehandoff_status\x18\x0f \x01(\tR\rhandoffStatus\x12\x12\n" +
+	"\x04role\x18\x10 \x01(\tR\x04role\x12\x14\n" +
+	"\x05model\x18\x11 \x01(\tR\x05model\x12!\n" +
+	"\fmodel_family\x18\x12 \x01(\tR\vmodelFamilyB\xd5\x01\n" +
 	"\x17com.schemas.greyseal.v1B\n" +
 	"AgentProtoP\x01Z@github.com/holmes89/grey-seal/lib/schemas/greyseal/v1;greysealv1\xa2\x02\x03SGX\xaa\x02\x13Schemas.Greyseal.V1\xca\x02\x13Schemas\\Greyseal\\V1\xe2\x02\x1fSchemas\\Greyseal\\V1\\GPBMetadata\xea\x02\x15Schemas::Greyseal::V1b\x06proto3"
 

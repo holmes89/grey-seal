@@ -30,6 +30,7 @@ import (
 
 	agentsvc "github.com/holmes89/grey-seal/lib/greyseal/agent"
 	"github.com/holmes89/grey-seal/lib/greyseal/agent/guard"
+	"github.com/holmes89/grey-seal/lib/greyseal/agent/modelprofile"
 	"github.com/holmes89/grey-seal/lib/greyseal/agent/policy"
 	"github.com/holmes89/grey-seal/lib/repo/opencodeconfig"
 )
@@ -68,6 +69,10 @@ type SessionRunner struct {
 	launcher Launcher
 	policies policy.Source
 	policy   Policy // overrides the per-run gate when set
+	profiles modelprofile.Source
+	// allowances are each model's monthly allowance in USD, which a
+	// profile's spend cap is a share of.
+	allowances map[string]float64
 	guard    *guard.Guard
 	agents   map[string]bool
 	mcp      []MCPServer
@@ -92,6 +97,24 @@ type Option func(*SessionRunner)
 // commands, sets the run's limits, and is checked against the diff before a
 // finished run is reported.
 func WithPolicySource(src policy.Source) Option { return func(r *SessionRunner) { r.policies = src } }
+
+// WithModelProfiles sets where each run's model profile comes from, by
+// role; its spend cap bounds the run. The default is modelprofile.Builtin.
+func WithModelProfiles(src modelprofile.Source) Option {
+	return func(r *SessionRunner) { r.profiles = src }
+}
+
+// WithAllowances sets each model's monthly allowance in USD (from the Go
+// pricing page). A run whose profile has a spend cap needs its model's
+// allowance: the cap is a share of it.
+func WithAllowances(usd map[string]float64) Option {
+	return func(r *SessionRunner) {
+		r.allowances = map[string]float64{}
+		for k, v := range usd {
+			r.allowances[k] = v
+		}
+	}
+}
 
 // WithPolicy replaces the run policy's gate with p for permissions, writes
 // and commands on every run. The run policy's limits and diff check still
@@ -135,6 +158,7 @@ func NewSessionRunner(launcher Launcher, logger *zap.Logger, opts ...Option) *Se
 	r := &SessionRunner{
 		launcher:        launcher,
 		policies:        policy.Builtin{},
+		profiles:        modelprofile.Builtin{},
 		guard:           guard.New(guard.NewMemoryStore(0)),
 		agents:          map[string]bool{"opencode": true},
 		logger:          logger,
@@ -172,15 +196,53 @@ func (r *SessionRunner) StartSession(ctx context.Context, req agentsvc.RunAgentT
 		// A run never starts without its policy.
 		return "", fmt.Errorf("acprunner: run policy: %w", err)
 	}
+	capUSD, err := r.spendCap(ctx, req)
+	if err != nil {
+		return "", err
+	}
 	id := uuid.New().String()
 	s := newSession()
+	s.capUSD = capUSD
 	r.mu.Lock()
 	r.sessions[id] = s
 	r.mu.Unlock()
 
-	r.logger.Info("acp run starting", zap.String("session_id", id), zap.String("agent", agent), zap.String("model", req.Model), zap.String("policy", rp.Slug))
+	r.logger.Info("acp run starting", zap.String("session_id", id), zap.String("agent", agent), zap.String("model", req.Model), zap.String("policy", rp.Slug), zap.Float64("spend_cap_usd", capUSD))
 	go r.run(id, agent, s, req, rp, env)
 	return id, nil
+}
+
+// spendCap is the run's cap in USD from its role's model profile: a share of
+// the model's monthly allowance. A capped profile without a known allowance
+// for the model is refused, since the run couldn't be bounded.
+func (r *SessionRunner) spendCap(ctx context.Context, req agentsvc.RunAgentTaskRequest) (float64, error) {
+	if r.profiles == nil {
+		return 0, nil
+	}
+	p, err := r.profiles.ModelProfile(ctx, req.Role)
+	if err != nil {
+		return 0, fmt.Errorf("acprunner: model profile: %w", err)
+	}
+	if p.SpendCapBps <= 0 {
+		return 0, nil
+	}
+	allowance, ok := r.allowances[req.Model]
+	if !ok || allowance <= 0 {
+		return 0, fmt.Errorf("acprunner: no monthly allowance configured for %q; the %s profile's spend cap can't be enforced", req.Model, p.Slug)
+	}
+	return p.CapUSD(allowance), nil
+}
+
+// Spend returns the run's cumulative spend and its cap, both in USD (0 cap
+// means none).
+func (r *SessionRunner) Spend(sessionID string) (spentUSD, capUSD float64, err error) {
+	s, err := r.session(sessionID)
+	if err != nil {
+		return 0, 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.usage.CostAmount, s.capUSD, nil
 }
 
 // agentEnv renders the agent's config for the requested model. Only
@@ -467,7 +529,7 @@ func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session,
 		// A turn ended by a steer's cancel, or a finished turn, goes on
 		// with the queued steer messages. A refusal that cancelled the turn,
 		// the guard and the deadline end the run.
-		mayContinue := s.tripped() == nil && ctx.Err() == nil &&
+		mayContinue := s.tripped() == nil && s.budgetStop() == "" && ctx.Err() == nil &&
 			(resp.StopReason == acp.StopReasonEndTurn || (resp.StopReason == acp.StopReasonCancelled && !refused))
 		if msg, ok := s.nextTurn(mayContinue); ok {
 			s.emit(agentsvc.AgentRunEvent{Type: agentsvc.EventSteered, Message: msg})
@@ -502,6 +564,10 @@ func (r *SessionRunner) checkDiff(ctx context.Context, id string, s *session, rp
 
 // classify maps a final turn's ACP stop reason to the run's stop reason.
 func (r *SessionRunner) classify(ctx context.Context, s *session, acpStop acp.StopReason, refused bool) (string, error) {
+	if s.budgetStop() != "" {
+		// The spend cap cancelled the session.
+		return agentsvc.StopReasonBudget, nil
+	}
 	if s.tripped() != nil {
 		// The guard cancelled the session; whatever the agent answered,
 		// the run stopped on the guard.
@@ -547,6 +613,8 @@ func (r *SessionRunner) stopDetail(stop string, s *session, acpStop string, limi
 		}
 	case agentsvc.StopReasonPolicy:
 		return s.refusalDetail()
+	case agentsvc.StopReasonBudget:
+		return s.budgetStop()
 	case agentsvc.StopReasonTimeout:
 		return fmt.Sprintf("run time limit (%s) reached", limit)
 	case agentsvc.StopReasonError:

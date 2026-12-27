@@ -16,12 +16,13 @@ The five spike recordings come from `spike/acp/runs/` on the GREY-37 branch (`GR
 | `litellm-qwen-coder.jsonl` | B | `litellm/qwen-coder`, `edit: ask, bash: ask` | The prompt was truncated to about 2k tokens, so the model made no tool calls and printed code as text (152 `agent_message_chunk`). | `end_turn` |
 | `loop-repeat.jsonl` | hand-built | n/a | The same call 3 times: `tool_call` kind `execute` with empty `rawInput`, then `tool_call_update` `in_progress` with `rawInput {"command":"go test ./...","workdir":"."}`, an allow-once permission, then `completed` with `rawOutput.metadata.exit` 1. Ends with `end_turn`. For the loop guard (GREY-50). | `end_turn` |
 | `failing-attempts.jsonl` | hand-built | n/a | Three different shell calls (`go test ./...`, `go test -run TestAdd ./...`, `go test -count=1 ./...`), each allowed once and each exiting 1. Ends with `end_turn`. For the loop guard's failed-attempt limit (GREY-50). | `end_turn` |
+| `spend-cap.jsonl` | hand-built | n/a | Four different shell checks (`go test ./...`, `go vet ./...`, `make lint`, `make test`), each allowed once and exiting 0. A `usage_update` follows each one, with cumulative cost $0.90, $1.80, $2.70 and $3.60 USD. For the per-run spend cap (GREY-58). | `end_turn` |
 
 Points to know when writing tests against these:
 
 - A `tool_call` arrives without the real input: `rawInput` is `{}` for `edit` and `search`, and only `{cwd}` for `execute` (runs A and C). The input (`{path, content}` or `{command, workdir}`) first appears on a `tool_call_update`, so the loop guard hashes there, not at the `tool_call`.
 - In `handshake` and `qwen-dev`, the stop reason `cancelled` came from the client's own `session/cancel`. The replay returns the recorded result whether or not the test client cancels.
-- `loop-repeat` and `failing-attempts` are not recordings. Their message shapes are copied from run C. The spike never saw a failing shell call: they assume OpenCode reports a non-zero exit as `status: completed` with `rawOutput.metadata.exit` set, as it does for exit 0, rather than as `failed`.
+- `loop-repeat`, `failing-attempts` and `spend-cap` are not recordings. Their message shapes are copied from run C. The spike never saw a failing shell call: they assume OpenCode reports a non-zero exit as `status: completed` with `rawOutput.metadata.exit` set, as it does for exit 0, rather than as `failed`. `spend-cap` also assumes that the cost in OpenCode's ACP `usage_update` is the session's cumulative spend in USD. For an `opencode-go` model, that is its draw on the Go allowance. The spike's local runs only ever reported a cost of 0.
 
 ## Scrubbing
 

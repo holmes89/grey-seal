@@ -129,6 +129,9 @@ AgentRun is the persisted state of one agentic coding-task run.
 | stop_detail | [string](#string) |  | stop_detail explains stop_reason in a line: the cancel reason, the call the loop guard stopped, the policy refusal or the error. |
 | handoff | [string](#string) |  | handoff is the run&#39;s redacted evidence handoff (markdown), once written. |
 | handoff_status | [string](#string) |  | handoff_status tracks the handoff: empty until the run has one, then the state the handoff publisher records. |
+| role | [string](#string) |  | role is the agent role the run played, e.g. &#34;builder&#34; or &#34;inspector&#34;. |
+| model | [string](#string) |  | model is the model the run used, e.g. &#34;opencode-go/qwen3.8-max&#34;, and model_family its family under the role&#39;s model profile (&#34;qwen&#34;). |
+| model_family | [string](#string) |  |  |
 
 
 

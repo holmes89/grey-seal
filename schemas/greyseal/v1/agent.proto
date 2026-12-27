@@ -58,4 +58,12 @@ message AgentRun {
   // handoff_status tracks the handoff: empty until the run has one, then
   // the state the handoff publisher records.
   string handoff_status = 15;
+
+  // role is the agent role the run played, e.g. "builder" or "inspector".
+  string role = 16;
+
+  // model is the model the run used, e.g. "opencode-go/qwen3.8-max", and
+  // model_family its family under the role's model profile ("qwen").
+  string model = 17;
+  string model_family = 18;
 }

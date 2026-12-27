@@ -96,7 +96,12 @@ func (c *client) SessionUpdate(ctx context.Context, n acp.SessionNotification) e
 		if u.UsageUpdate.Cost != nil {
 			usage.CostAmount, usage.CostCurrency = u.UsageUpdate.Cost.Amount, u.UsageUpdate.Cost.Currency
 		}
-		c.s.setUsage(usage)
+		// ACP's usage cost is the session's cumulative spend: for an
+		// opencode-go model, its draw on the Go allowance.
+		if cancel := c.s.setUsage(usage, u.UsageUpdate.Cost != nil); cancel != nil {
+			c.logger.Info("spend cap reached", zap.String("session_id", c.runID))
+			go cancel()
+		}
 	}
 	return nil
 }
@@ -205,6 +210,12 @@ func (c *client) RequestPermission(ctx context.Context, p acp.RequestPermissionR
 		// The guard already stopped the run: nothing more runs.
 		d = Decision{Reason: "loop guard: " + trip.Reason}
 	}
+	stopped := c.s.tripped() != nil
+	if over := c.s.budgetStop(); over != "" {
+		// Over budget: nothing more runs.
+		d = Decision{Reason: "budget: " + over}
+		stopped = true
+	}
 	if !d.Allow {
 		c.s.markRejected(call.ID)
 	}
@@ -214,7 +225,7 @@ func (c *client) RequestPermission(ctx context.Context, p acp.RequestPermissionR
 	}
 	for _, o := range p.Options {
 		if o.Kind == want {
-			if !d.Allow && c.s.tripped() == nil {
+			if !d.Allow && !stopped {
 				c.s.refused(fmt.Sprintf("rejected %s %q: %s", call.Kind, call.Title, d.Reason))
 			}
 			return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{

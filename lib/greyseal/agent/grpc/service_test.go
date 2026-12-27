@@ -15,6 +15,7 @@ import (
 	entity "github.com/holmes89/grey-seal/lib/greyseal/agent"
 	grpchandler "github.com/holmes89/grey-seal/lib/greyseal/agent/grpc"
 	"github.com/holmes89/grey-seal/lib/greyseal/agent/mocks"
+	"github.com/holmes89/grey-seal/lib/greyseal/agent/modelprofile"
 	v1 "github.com/holmes89/grey-seal/lib/schemas/greyseal/v1"
 	services "github.com/holmes89/grey-seal/lib/schemas/greyseal/v1/services"
 	"github.com/holmes89/grey-seal/lib/schemas/greyseal/v1/services/servicesv1connect"
@@ -56,6 +57,16 @@ func (s *AgentHandlerSuite) TestRunAgentTaskPassesTicket() {
 	s.Require().NoError(err)
 	s.Equal("ticket-49", resp.Msg.GetData().GetTicketUuid())
 	s.Equal("container", resp.Msg.GetData().GetIsolation())
+}
+
+func (s *AgentHandlerSuite) TestRunAgentTaskProfileRefusalIsFailedPrecondition() {
+	s.svc.On("RunAgentTask", mock.Anything, mock.Anything).Return(nil, fmt.Errorf("%w: model x is not in the builder profile", modelprofile.ErrRefused)).Once()
+	_, err := s.client.RunAgentTask(context.Background(), connect.NewRequest(&services.RunAgentTaskRequest{Provider: "acp:opencode", TaskDescription: "brief"}))
+	s.Equal(connect.CodeFailedPrecondition, s.code(err))
+
+	s.svc.On("RunAgentTask", mock.Anything, mock.Anything).Return(nil, fmt.Errorf("%w: no profile", entity.ErrInvalidRequest)).Once()
+	_, err = s.client.RunAgentTask(context.Background(), connect.NewRequest(&services.RunAgentTaskRequest{Provider: "acp:opencode", TaskDescription: "brief"}))
+	s.Equal(connect.CodeInvalidArgument, s.code(err))
 }
 
 func (s *AgentHandlerSuite) TestSteer() {

@@ -121,6 +121,7 @@ const (
 	EventPlan       = "agent.plan"
 	EventPolicy     = "agent.policy"
 	EventGuard      = "agent.guard"
+	EventBudget     = "agent.budget"
 	EventSteered    = "session.steered"
 	EventIdle       = "session.status_idle"
 	EventTerminated = "session.status_terminated"
@@ -134,6 +135,7 @@ const (
 	StopReasonPolicy    = "policy"     // a policy refusal ended the run
 	StopReasonTimeout   = "timeout"    // the run hit its time limit
 	StopReasonError     = "error"      // the agent or the transport failed
+	StopReasonBudget    = "budget"     // the run reached its spend cap
 )
 
 // SessionRunner starts and observes agent sessions against a specific
