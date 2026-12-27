@@ -20,7 +20,7 @@ type session struct {
 	events        []agentsvc.AgentRunEvent
 	changed       chan struct{} // closed and replaced on every change
 	usage         Usage
-	refusals      int
+	refusals      []string        // every agent.policy message, for the handoff
 	rejected      map[string]bool // tool calls this client rejected
 	trip          *guard.Trip     // set when the loop guard stopped the run
 	cancel        func()          // sends session/cancel; set after session/new
@@ -126,7 +126,7 @@ func (s *session) toolCall(id, kind, title, status, detail string) {
 func (s *session) refused(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.refusals++
+	s.refusals = append(s.refusals, msg)
 	s.lastRefusal = msg
 	s.flushLocked()
 	s.events = append(s.events, agentsvc.AgentRunEvent{Type: agentsvc.EventPolicy, Message: msg})
@@ -136,7 +136,7 @@ func (s *session) refused(msg string) {
 func (s *session) wasRefused() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.refusals > 0
+	return len(s.refusals) > 0
 }
 
 func (s *session) setUsage(u Usage) {
@@ -287,6 +287,12 @@ func (s *session) cancelState() (bool, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.cancelReq, s.cancelReason
+}
+
+func (s *session) refusalList() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.refusals...)
 }
 
 func (s *session) refusalDetail() string {

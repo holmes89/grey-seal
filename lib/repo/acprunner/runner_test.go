@@ -18,8 +18,10 @@ import (
 
 	agentsvc "github.com/holmes89/grey-seal/lib/greyseal/agent"
 	"github.com/holmes89/grey-seal/lib/greyseal/agent/guard"
+	"github.com/holmes89/grey-seal/lib/greyseal/agent/policy"
 	"github.com/holmes89/grey-seal/lib/repo/acprunner"
 	"github.com/holmes89/grey-seal/lib/repo/acptest"
+	"github.com/holmes89/grey-seal/lib/repo/fixturerepo"
 	"github.com/holmes89/grey-seal/lib/repo/opencodeconfig"
 )
 
@@ -114,17 +116,25 @@ func (s *RunnerSuite) replay(name string, opts ...acprunner.Option) run {
 // replayHooks lets a test act on a run while it replays.
 type replayHooks struct {
 	gate       chan struct{} // holds the launch until closed
+	checkout   string        // the run's checkout; a fresh temp dir when empty
+	role       string        // the request's role
 	afterStart func(r *acprunner.SessionRunner, l *replayLauncher, id string)
 }
 
 func (s *RunnerSuite) replayWith(name string, h replayHooks, opts ...acprunner.Option) run {
 	t := s.T()
-	fx, err := acptest.Load(name)
+	checkout := h.checkout
+	if checkout == "" {
+		checkout = t.TempDir()
+	}
+	fx, err := acptest.LoadAt(name, checkout)
 	s.Require().NoError(err)
-	l := &replayLauncher{t: t, fx: fx, checkout: t.TempDir(), gate: h.gate}
+	l := &replayLauncher{t: t, fx: fx, checkout: checkout, gate: h.gate}
 	r := acprunner.NewSessionRunner(l, zap.NewNop(), append([]acprunner.Option{acprunner.WithGoAPIKey(testGoKey)}, opts...)...)
 
-	id, err := r.StartSession(context.Background(), goRequest("the brief"))
+	req := goRequest("the brief")
+	req.Role = h.role
+	id, err := r.StartSession(context.Background(), req)
 	s.Require().NoError(err)
 	if h.afterStart != nil {
 		h.afterStart(r, l, id)
@@ -301,9 +311,21 @@ func (s *RunnerSuite) TestLoopGuardStopsOnFailedAttempts() {
 }
 
 // A higher failure limit (from the policy, later) lets the same run finish.
-func (s *RunnerSuite) TestFailureLimitIsConfigurable() {
+// The failed-attempt limit is the run policy's max_failed_attempts.
+func (s *RunnerSuite) TestFailureLimitComesFromRunPolicy() {
+	p := policy.Builder()
+	p.MaxFailedAttempts = 4
+	r := s.replay(acptest.FailingAttempts, acprunner.WithPolicySource(policy.Static(p)))
+	s.Equal(agentsvc.StopReasonFinished, r.stop)
+	s.Empty(r.ofType(agentsvc.EventGuard))
+}
+
+// A policy that sets no limit leaves the guard's own.
+func (s *RunnerSuite) TestFailureLimitFallsBackToTheGuard() {
+	p := policy.Builder()
+	p.MaxFailedAttempts = 0
 	g := guard.New(guard.NewMemoryStore(0), guard.WithMaxFailures(4))
-	r := s.replay(acptest.FailingAttempts, acprunner.WithGuard(g))
+	r := s.replay(acptest.FailingAttempts, acprunner.WithGuard(g), acprunner.WithPolicySource(policy.Static(p)))
 	s.Equal(agentsvc.StopReasonFinished, r.stop)
 	s.Empty(r.ofType(agentsvc.EventGuard))
 }
@@ -611,9 +633,10 @@ func (s *RunnerSuite) TestStopDetails() {
 // log line, no event and nothing the runner reports.
 func (s *RunnerSuite) TestOpenCodeConfigAndKeyAreRunEnv() {
 	core, logs := observer.New(zap.DebugLevel)
-	fx, err := acptest.Load(acptest.RunAllowAll)
+	checkout := s.T().TempDir()
+	fx, err := acptest.LoadAt(acptest.RunAllowAll, checkout)
 	s.Require().NoError(err)
-	l := &replayLauncher{t: s.T(), fx: fx, checkout: s.T().TempDir()}
+	l := &replayLauncher{t: s.T(), fx: fx, checkout: checkout}
 	r := acprunner.NewSessionRunner(l, zap.New(core), acprunner.WithGoAPIKey(testGoKey))
 	id, err := r.StartSession(context.Background(), goRequest("the brief"))
 	s.Require().NoError(err)
@@ -659,4 +682,130 @@ func (s *RunnerSuite) TestOpenCodeRunNeedsAGoModelAndKey() {
 	_, err = r.StartSession(context.Background(), goRequest("x"))
 	s.ErrorContains(err, "OPENCODE_GO_API_KEY")
 	s.NotContains(err.Error(), testGoKey)
+}
+
+// --- Run policy (GREY-51) ---
+
+func answerKinds(r run) []string {
+	var out []string
+	for _, a := range r.l.conn.Agent.Answers() {
+		out = append(out, a.Kind)
+	}
+	return out
+}
+
+// builderProtecting is the builder policy with extra protected globs, like
+// a repository whose acceptance scenarios live under features/.
+func builderProtecting(globs ...string) policy.Source {
+	p := policy.Builder()
+	p.ProtectedPaths = append(p.ProtectedPaths, globs...)
+	return policy.Static(p)
+}
+
+// Under the default (builder) policy the spike's run C is allowed through:
+// two edits and go test, each allowed once.
+func (s *RunnerSuite) TestBuilderPolicyAllowsRecordedEditsAndChecks() {
+	r := s.replay(acptest.RunProtectedReject)
+	s.Equal(agentsvc.StopReasonFinished, r.stop)
+	s.Empty(r.ofType(agentsvc.EventPolicy))
+	s.Equal([]string{"allow_once", "allow_once", "allow_once", "allow_once"}, answerKinds(r))
+}
+
+// A protected-path edit is rejected once and ends the run as a policy stop.
+func (s *RunnerSuite) TestProtectedPathEditRejectedByRunPolicy() {
+	r := s.replay(acptest.RunProtectedReject, acprunner.WithPolicySource(builderProtecting("features/**")))
+	s.Equal(agentsvc.StopReasonPolicy, r.stop)
+	s.Equal([]string{"allow_once", "allow_once", "allow_once", "reject_once"}, answerKinds(r))
+	pol := r.ofType(agentsvc.EventPolicy)
+	s.Require().Len(pol, 1)
+	s.Contains(pol[0].Message, "features/add.feature is protected (features/**)")
+
+	refusals, err := r.r.Refusals(r.id)
+	s.Require().NoError(err)
+	s.Equal([]string{pol[0].Message}, refusals)
+	_, detail, err := r.r.SessionStop(context.Background(), r.id)
+	s.Require().NoError(err)
+	s.Equal(pol[0].Message, detail)
+}
+
+// A shell command off the allowlist is rejected and ends the run.
+func (s *RunnerSuite) TestDisallowedCommandRejected() {
+	p := policy.Builder()
+	p.CommandAllowlist = []string{"make test"}
+	r := s.replay(acptest.FailingAttempts, acprunner.WithPolicySource(policy.Static(p)))
+	s.Equal(agentsvc.StopReasonPolicy, r.stop)
+	s.Equal([]string{"reject_once"}, answerKinds(r))
+	pol := r.ofType(agentsvc.EventPolicy)
+	s.Require().Len(pol, 1)
+	s.Contains(pol[0].Message, `"go test ./..." is not on the builder policy's allowlist`)
+	s.Empty(r.ofType(agentsvc.EventGuard), "a policy reject is not a failed attempt")
+}
+
+// An inspector may run checks but not edit.
+func (s *RunnerSuite) TestInspectorRoleCannotEdit() {
+	r := s.replayWith(acptest.RunProtectedReject, replayHooks{role: policy.RoleInspector})
+	s.Equal(agentsvc.StopReasonPolicy, r.stop)
+	s.Equal([]string{"reject_once"}, answerKinds(r))
+	s.Contains(r.ofType(agentsvc.EventPolicy)[0].Message, `tool kind "edit" is not allowed`)
+}
+
+func (s *RunnerSuite) TestUnknownRoleRefusedAtStart() {
+	r := acprunner.NewSessionRunner(failingLauncher{}, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey))
+	req := goRequest("x")
+	req.Role = "deployer"
+	_, err := r.StartSession(context.Background(), req)
+	s.ErrorContains(err, `no run policy for role "deployer"`)
+}
+
+// sneakyPolicy allows everything, but on the first permission request
+// writes a protected file the way an agent could without asking.
+type sneakyPolicy struct {
+	acprunner.AllowAll
+	once sync.Once
+	dir  string
+}
+
+func (p *sneakyPolicy) Permission(_ context.Context, _ acprunner.ToolCall) acprunner.Decision {
+	p.once.Do(func() {
+		_ = os.MkdirAll(p.dir+"/.github/workflows", 0o755)
+		_ = os.WriteFile(p.dir+"/.github/workflows/ci.yml", []byte("on: push\n"), 0o644)
+	})
+	return acprunner.Decision{Allow: true}
+}
+
+// The diff check catches a protected change made without a permission
+// request: the agent's turn ends cleanly, the run stops on policy.
+func (s *RunnerSuite) TestDiffCheckCatchesUnaskedProtectedChange() {
+	repo := fixturerepo.NewRepo(s.T(), map[string]string{"math.go": "package math\n"})
+	r := s.replayWith(acptest.RunProtectedReject, replayHooks{checkout: repo}, acprunner.WithPolicy(&sneakyPolicy{dir: repo}))
+	s.Equal(agentsvc.StopReasonPolicy, r.stop)
+	pol := r.ofType(agentsvc.EventPolicy)
+	s.Require().Len(pol, 1)
+	s.Equal("diff check: protected paths changed: .github/workflows/ci.yml (.github/**)", pol[0].Message)
+	_, detail, err := r.r.SessionStop(context.Background(), r.id)
+	s.Require().NoError(err)
+	s.Equal(pol[0].Message, detail)
+}
+
+// A run in a git checkout that changes nothing protected finishes.
+func (s *RunnerSuite) TestDiffCheckPassesACleanRun() {
+	repo := fixturerepo.NewRepo(s.T(), map[string]string{"math.go": "package math\n"})
+	r := s.replayWith(acptest.RunProtectedReject, replayHooks{checkout: repo})
+	s.Equal(agentsvc.StopReasonFinished, r.stop)
+	s.Empty(r.ofType(agentsvc.EventPolicy))
+}
+
+// The policy's run timeout applies when it is shorter than the runner's.
+func (s *RunnerSuite) TestRunTimeoutFromPolicy() {
+	p := policy.Builder()
+	p.RunTimeout = 300 * time.Millisecond
+	l := silentLauncher{stopped: make(chan struct{})}
+	r := acprunner.NewSessionRunner(l, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey),
+		acprunner.WithPolicySource(policy.Static(p)), acprunner.WithTimeouts(time.Hour, time.Hour, 50*time.Millisecond))
+	start := time.Now()
+	id, err := r.StartSession(context.Background(), goRequest("x"))
+	s.Require().NoError(err)
+	s.Equal(agentsvc.StopReasonTimeout, s.waitStop(r, id))
+	// The runner's own limits are an hour: only the policy's stopped it.
+	s.Less(time.Since(start), 5*time.Second)
 }

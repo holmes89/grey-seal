@@ -94,6 +94,9 @@ type RunAgentTaskRequest struct {
 	// Model is the model an "acp:opencode" run uses, e.g.
 	// "opencode-go/qwen3.8-max". Required there; unused elsewhere.
 	Model string
+	// Role is the agent role the run plays ("builder", "inspector"); an ACP
+	// run is held to the role's run policy. Empty is a builder run.
+	Role string
 }
 
 // AgentRunEvent is one relayed event from a running agent session.

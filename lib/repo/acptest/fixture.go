@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -181,6 +182,30 @@ func Load(name string) (*Fixture, error) {
 	if err != nil {
 		return nil, fmt.Errorf("acptest: fixture %q: %w", name, err)
 	}
+	fx, err := Parse(name, raw)
+	if err != nil {
+		return nil, fmt.Errorf("acptest: fixture %q: %w", name, err)
+	}
+	return fx, nil
+}
+
+// LoadAt parses the named fixture with every Checkout path in it moved to
+// checkout, so a runner whose checkout is a test's temp dir sees the
+// recorded calls inside it. checkout must be an absolute path; it is
+// JSON-escaped before it replaces Checkout.
+func LoadAt(name, checkout string) (*Fixture, error) {
+	raw, err := Raw(name)
+	if err != nil {
+		return nil, fmt.Errorf("acptest: fixture %q: %w", name, err)
+	}
+	if !path.IsAbs(filepath.ToSlash(checkout)) {
+		return nil, fmt.Errorf("acptest: checkout must be absolute, got %q", checkout)
+	}
+	esc, err := json.Marshal(filepath.Clean(checkout))
+	if err != nil {
+		return nil, err
+	}
+	raw = bytes.ReplaceAll(raw, []byte(Checkout), esc[1:len(esc)-1])
 	fx, err := Parse(name, raw)
 	if err != nil {
 		return nil, fmt.Errorf("acptest: fixture %q: %w", name, err)

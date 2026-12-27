@@ -202,7 +202,15 @@ Providers are selected by the `provider` field:
   - tool calls and their status changes become `agent.tool_use`, and plans become `agent.plan`
   - refusals become `agent.policy`
 
-  Permission requests are answered `allow_once` or `reject_once` from an `acprunner.Policy`, never `allow_always`. `fs/*` and `terminal/*` are served only inside the checkout. The loop guard (`lib/greyseal/agent/guard`) hashes each tool call, as kind plus canonical JSON input, at its first `tool_call_update` that carries rawInput. It trips when the same call is repeated, or when failed attempts (status `failed` or a non-zero exit) reach the limit, 3 by default. A trip emits `agent.guard` naming the call and sends `session/cancel`.
+  Permission requests are answered `allow_once` or `reject_once`, never `allow_always`. `fs/*` and `terminal/*` are served only inside the checkout. The loop guard (`lib/greyseal/agent/guard`) hashes each tool call, as kind plus canonical JSON input, at its first `tool_call_update` that carries rawInput. It trips when the same call is repeated, or when failed attempts (status `failed` or a non-zero exit) reach the limit, 3 by default. A trip emits `agent.guard` naming the call and sends `session/cancel`.
+
+Each run is held to its role's run policy (`lib/greyseal/agent/policy`; `RunAgentTaskRequest.role`, empty meaning builder). Honeybee owns the policies. Until grey-seal calls its `ResolveRole`, `policy.Builtin` serves the builder and inspector policies as Honeybee seeds them. A `policy.Gate` answers each permission request:
+  - the tool kind must be one the policy allows once
+  - every path must stay in the checkout, symlinks included
+  - edits, deletes and moves may not touch a protected glob
+  - shell calls must pass the command allowlist; command lines are split on `&&`, `||`, `;`, `|` and `&`, and substitution, redirection to files, `--no-verify` and `go test -exec` are refused
+
+  The same gate decides `fs/write_text_file` and `terminal/create` for agents that use them. The policy also sets the run timeout, the terminal command timeout and the guard's failed-attempt limit. As a backstop, the runner records the checkout's commit before the agent starts. When the agent ends its turn, it lists every changed path (commits, staged, unstaged and untracked) and stops the run with `policy` if any is protected. `policy.CheckDiff` is the same check, for the push step to call before pushing. Every refusal is an `agent.policy` event and is listed by `SessionRunner.Refusals` for the handoff.
 
 Guard state lives under `greyseal:run:<session>:calls` and `greyseal:run:<session>:attempts` with a TTL (`lib/repo/runstate`, or in memory when there is no Redis client), and is cleared when the run ends.
 

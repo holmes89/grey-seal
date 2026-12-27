@@ -56,7 +56,11 @@ type RunAgentTaskRequest struct {
 	// model is the model an "acp:opencode" run uses, e.g.
 	// "opencode-go/qwen3.8-max" (later from the role's Honeybee model
 	// profile). Required for "acp:opencode"; unused by other providers.
-	Model         string `protobuf:"bytes,10,opt,name=model,proto3" json:"model,omitempty"`
+	Model string `protobuf:"bytes,10,opt,name=model,proto3" json:"model,omitempty"`
+	// role is the agent role the run plays, e.g. "builder" or "inspector".
+	// It selects the run policy (protected paths, command allowlist, limits)
+	// the run is held to; empty is a builder run.
+	Role          string `protobuf:"bytes,11,opt,name=role,proto3" json:"role,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -157,6 +161,13 @@ func (x *RunAgentTaskRequest) GetTicketUuid() string {
 func (x *RunAgentTaskRequest) GetModel() string {
 	if x != nil {
 		return x.Model
+	}
+	return ""
+}
+
+func (x *RunAgentTaskRequest) GetRole() string {
+	if x != nil {
+		return x.Role
 	}
 	return ""
 }
@@ -814,7 +825,7 @@ var File_schemas_greyseal_v1_services_agent_proto protoreflect.FileDescriptor
 
 const file_schemas_greyseal_v1_services_agent_proto_rawDesc = "" +
 	"\n" +
-	"(schemas/greyseal/v1/services/agent.proto\x12\x1cschemas.greyseal.services.v1\x1a\x1fschemas/greyseal/v1/agent.proto\"\xc5\x02\n" +
+	"(schemas/greyseal/v1/services/agent.proto\x12\x1cschemas.greyseal.services.v1\x1a\x1fschemas/greyseal/v1/agent.proto\"\xd9\x02\n" +
 	"\x13RunAgentTaskRequest\x12\x1a\n" +
 	"\bprovider\x18\x01 \x01(\tR\bprovider\x12\x19\n" +
 	"\brepo_url\x18\x02 \x01(\tR\arepoUrl\x12!\n" +
@@ -828,7 +839,8 @@ const file_schemas_greyseal_v1_services_agent_proto_rawDesc = "" +
 	"\vticket_uuid\x18\t \x01(\tR\n" +
 	"ticketUuid\x12\x14\n" +
 	"\x05model\x18\n" +
-	" \x01(\tR\x05model\"I\n" +
+	" \x01(\tR\x05model\x12\x12\n" +
+	"\x04role\x18\v \x01(\tR\x04role\"I\n" +
 	"\x14RunAgentTaskResponse\x121\n" +
 	"\x04data\x18\x01 \x01(\v2\x1d.schemas.greyseal.v1.AgentRunR\x04data\"(\n" +
 	"\x12GetAgentRunRequest\x12\x12\n" +

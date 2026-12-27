@@ -35,6 +35,7 @@ func (h *AgentHandler) RunAgentTask(ctx context.Context, req *connect.Request[se
 		PushBranchHint:  req.Msg.GetPushBranch(),
 		TicketUUID:      req.Msg.GetTicketUuid(),
 		Model:           req.Msg.GetModel(),
+		Role:            req.Msg.GetRole(),
 	})
 	if err != nil {
 		return nil, err

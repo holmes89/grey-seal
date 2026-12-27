@@ -120,6 +120,17 @@ func New(store Store, opts ...Option) *Guard {
 	return g
 }
 
+// WithLimit returns a guard over the same store whose failed-attempt limit
+// is n, the run policy's max_failed_attempts. n <= 0 keeps g's limit.
+func (g *Guard) WithLimit(n int) *Guard {
+	if g == nil || n <= 0 {
+		return g
+	}
+	c := *g
+	c.maxFailures = n
+	return &c
+}
+
 // Call records a tool call with its filled-in input and returns a Trip when
 // the run has made the same call before.
 func (g *Guard) Call(ctx context.Context, runID, kind string, rawInput json.RawMessage) (*Trip, error) {
