@@ -33,6 +33,8 @@ require (
 	google.golang.org/protobuf v1.36.11
 )
 
+require github.com/coder/acp-go-sdk v0.20.0
+
 require (
 	connectrpc.com/cors v0.1.0 // indirect
 	dario.cat/mergo v1.0.2 // indirect

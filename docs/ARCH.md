@@ -49,7 +49,7 @@ C4Container
     Container(resourceSvc, "resource.Service", "Go", "Ingest · CRUD — triggers async indexing via KafkaIndexer")
     Container(roleSvc, "role.Service", "Go", "CRUD for system prompt roles")
     Container(cache, "RedisResourceCache", "Go / Redis", "Per-conversation snippet cache keyed greyseal:conv:{uuid}:resources")
-    Container(agentSvc, "agent.Service", "Go", "RunAgentTask · GetAgentRun · StreamAgentRun — watches sessions to completion, opens PR")
+    Container(agentSvc, "agent.Service", "Go", "RunAgentTask · GetAgentRun · StreamAgentRun · SteerAgentRun · CancelAgentRun · GetAgentRunHandoff — watches sessions to completion, opens PR")
     Container(sessionRunner, "managedagents.SessionRunner", "Go / Anthropic SDK", "Starts/polls/streams Managed Agents sessions")
     Container(prOpener, "github.Client", "Go / net-http", "Opens a pull request via the GitHub REST API")
 
@@ -69,7 +69,7 @@ C4Container
   Rel(api, convSvc, "Chat · CRUD")
   Rel(api, resourceSvc, "Ingest · CRUD")
   Rel(api, roleSvc, "CRUD")
-  Rel(api, agentSvc, "RunAgentTask · GetAgentRun · StreamAgentRun")
+  Rel(api, agentSvc, "RunAgentTask · GetAgentRun · StreamAgentRun · SteerAgentRun · CancelAgentRun")
   Rel(convSvc, cache, "Cache-first context lookup")
   Rel(convSvc, shrike, "Hybrid search with EntityUUIDs filter")
   Rel(convSvc, ollama, "Streaming completion")
@@ -193,12 +193,45 @@ Orchestrates agentic coding-task runs against Claude via Anthropic's Managed Age
 
 `GetAgentRun` refreshes status from the live provider session (source of truth while a session is active) before returning the persisted row. `StreamAgentRun` relays provider SSE events (`agent.message`, `agent.tool_use`/`agent.mcp_tool_use`, `session.status_idle`, `session.status_terminated`, `session.error`) via `SessionRunner.StreamSession`.
 
-Two providers are implemented, selected by the `provider` field:
+Providers are selected by the `provider` field:
 
 - **`"aider"`** — a code-editing run: `lib/repo/aiderrunner` starts a disposable Aider container against a target repo (backed by LiteLLM + Ollama), and `watchForCompletion` opens a PR via the GitHub REST API once the outcome is satisfied. The container's entrypoint (`docker/aider-runner/entrypoint.sh`) passes the repo's `AGENTS.md`, `CLAUDE.md` and `docs/CONVENTIONS.md` (whichever exist) to Aider with `--read`, then runs `make vet`, `make lint` and `make test` (each only if the Makefile defines it) before pushing; a failing check exits 3 without pushing, and `StreamSession`'s terminal event carries the reason. Gated on `LITELLM_BASE_URL`.
 - **`"ollama:<model>"`** — an in-process run with no repo and no PR that decomposes a software design into DRAFT rabbit tickets: `lib/repo/ollamarunner` resolves the project list from the MCP server (`list_projects`), then makes **one** schema-constrained model call (`lib/repo/ollamatools` `ChatJSON` → `/api/chat` with Ollama's `format` JSON schema, no tools) that returns the whole plan `{project_uuid, tickets[]}`. When `RunAgentTaskRequest.project_uuid` is set (the UI knows which project the design belongs to) the runner pins that project, validates it against the list, and the model is asked only for `{tickets[]}`; otherwise the model picks a project by name and the runner validates its `project_uuid` against the resolved list. One corrective retry on an unusable plan, then the runner calls the `create_ticket` MCP tool itself for each ticket with `draft: true` — the model never drives the tool loop, since small local models are unreliable at multi-turn tool-calling but solid at schema-constrained JSON. Tools reach it over Streamable HTTP (`lib/repo/mcpclient` → `agent.ToolProvider`). Emits `agent.message` heartbeats at each phase (connecting, resolving projects, asking the model, planning N tickets) so `StreamAgentRun` shows progress. Per-call timeout 10m, whole-run ceiling 25m. Gated on `REMORA_MCP_URL`; model from `OLLAMA_AGENT_CHAT_MODEL`.
+- **`"acp:<agent>"`** (in progress, workbench design; `acp:opencode` first): `lib/repo/acprunner` drives an ACP agent over its stdio. An `acprunner.Launcher` starts the agent in the run's sandbox and returns its stdio and checkout. The runner then sends `initialize`, `session/new` (cwd = the checkout, Remora as a remote MCP server) and `session/prompt` with the brief, and maps updates per the GREY-37 spike:
+  - message chunks become one buffered `agent.message` per message, and thought chunks are dropped
+  - tool calls and their status changes become `agent.tool_use`, and plans become `agent.plan`
+  - refusals become `agent.policy`
 
-The route registers when at least one provider is configured. State is persisted in the `agent_runs` table (`uuid`, `provider`, `repo_url` — empty for `ollama:` runs, `status`, `session_id`, `pr_url`, `error`, `created_at`, `updated_at`).
+  Permission requests are answered `allow_once` or `reject_once` from an `acprunner.Policy`, never `allow_always`. `fs/*` and `terminal/*` are served only inside the checkout. The loop guard (`lib/greyseal/agent/guard`) hashes each tool call, as kind plus canonical JSON input, at its first `tool_call_update` that carries rawInput. It trips when the same call is repeated, or when failed attempts (status `failed` or a non-zero exit) reach the limit, 3 by default. A trip emits `agent.guard` naming the call and sends `session/cancel`.
+
+Guard state lives under `greyseal:run:<session>:calls` and `greyseal:run:<session>:attempts` with a TTL (`lib/repo/runstate`, or in memory when there is no Redis client), and is cleared when the run ends.
+
+The run ends on the prompt's stop reason. The final `session.status_terminated` carries the stop reason (`finished`, `cancelled`, `loop_guard`, `policy`, `timeout`, `error`). A guard trip counts as `loop_guard`, and a `cancelled` after a refusal counts as `policy`. Recorded sessions in `lib/repo/acptest` replay it in tests. It is enabled with `agent.WithACPRunner` and not yet wired in `cmd/api`: there is no sandbox launcher yet, and ACP agents never run on the host.
+
+An `acp:opencode` run calls OpenCode Go directly. LiteLLM stays local-only.
+
+- The request's `model` (for example `opencode-go/qwen3.8-max`) is required.
+- `lib/repo/opencodeconfig` renders the run's OpenCode config:
+  - `opencode-go` is the only enabled provider, with its key given as `{env:OPENCODE_GO_API_KEY}`
+  - `permission: {edit: ask, bash: ask, webfetch: deny}`, so every edit and shell command reaches the policy
+  - autoupdate and sharing off
+- The launcher gets the config (`OPENCODE_CONFIG_CONTENT`) and the Go key (`acprunner.WithGoAPIKey`) only as `LaunchSpec.Env`, a run secret. Neither is ever written to a file or a mount.
+
+ACP runs can be steered and cancelled; the runner implements `agent.SessionController`.
+
+- **`SteerAgentRun`** cancels the turn in progress and answers its pending permission requests with `cancelled`. It then sends the message as another `session/prompt` and emits `session.steered`. A steer that arrives before `session/new` joins the brief.
+- **`CancelAgentRun`** sends `session/cancel`. The run ends with `stop_reason` `cancelled` and the reason as its `stop_detail`.
+- **Errors:** a run that has finished gets `FAILED_PRECONDITION`, and other providers get `UNIMPLEMENTED`.
+- **Recording the stop:** the watcher copies the runner's stop reason and detail onto the run once the session has terminated.
+
+The route registers when at least one provider is configured. State is persisted in the `agent_runs` table:
+
+- `uuid`, `provider`, `repo_url` (empty for `ollama:` runs), `status`, `session_id`, `pr_url`, `error`, `created_at`, `updated_at`
+- **Workbench fields:** `ticket_uuid`, and `isolation`, which is `container` for `aider` and `acp:` runs and empty for `ollama:`
+- `stop_reason` and `stop_detail`, set for `acp:` runs
+- `handoff` and `handoff_status`, empty until the handoff tickets write them
+
+`GetAgentRunHandoff` returns the two handoff fields.
 
 ### Task service (`lib/greyseal/task/`)
 
@@ -219,6 +252,17 @@ Consumes the `v1.Resource` Kafka topic via `archaea/kafka.Consumer`. For each re
 3. Updates `resources.indexed_at` in PostgreSQL.
 
 Requires `KAFKA_BROKERS` and `DATABASE_URL` environment variables.
+
+### Agent workbench image (`docker/greyseal-agent/`)
+
+The workbench (`design-agent-workbench`) runs every coding agent in one image, `greyseal-agent:<version>`. It carries Go, Node, git, ripgrep, jq, the GitHub CLI, and OpenCode verified by SHA-256. It is built with the host's user ID, group ID, name and home path, so files written in a run's checkout keep host ownership. All pins live in `docker/greyseal-agent/versions.env`, are passed as build args and become image labels (`io.greyseal.agent.*`).
+
+OpenCode never routes file or shell I/O through ACP `fs/*` or `terminal/*` (`acp-opencode-spike`), so its tools can reach the whole filesystem and the container is the boundary. Inside the image:
+
+- **Baked config.** `/etc/greyseal-agent/opencode.json`, loaded through `OPENCODE_CONFIG`, sets `permission: {edit: ask, bash: ask, webfetch: deny}`. That makes OpenCode send `session/request_permission` for every edit and command.
+- **Rule order.** OpenCode 2.2.7 orders rules global config → `OPENCODE_CONFIG` → project, and the last match wins. The image sets `OPENCODE_DISABLE_PROJECT_CONFIG=1`, so neither the run's rendered config (mounted as the global config) nor a repo's `opencode.json` can loosen the baked rules.
+- **No root.** The image has no setuid or setgid binaries.
+- **No `no-new-privileges`.** The snap Docker on holmes-server refuses any container started with `--security-opt no-new-privileges` (`exec: operation not permitted`), so the sandbox does not depend on it.
 
 ## Repository Layer (`lib/repo/`)
 

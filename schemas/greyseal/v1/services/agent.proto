@@ -20,6 +20,20 @@ service AgentService {
   // StreamAgentRun streams events for a run as they occur, until the run
   // reaches a terminal status.
   rpc StreamAgentRun(StreamAgentRunRequest) returns (stream AgentRunEvent) {}
+
+  // SteerAgentRun sends the running agent another prompt. The turn in
+  // progress is cancelled and the agent continues with the message. Fails
+  // with FAILED_PRECONDITION once the run has finished, and UNIMPLEMENTED
+  // for providers that can't be steered (only "acp:<agent>" can).
+  rpc SteerAgentRun(SteerAgentRunRequest) returns (SteerAgentRunResponse) {}
+
+  // CancelAgentRun stops a running run and records the reason as its
+  // stop_detail; the run ends with stop_reason "cancelled". Fails with
+  // FAILED_PRECONDITION once the run has finished.
+  rpc CancelAgentRun(CancelAgentRunRequest) returns (CancelAgentRunResponse) {}
+
+  // GetAgentRunHandoff returns the run's handoff and its status.
+  rpc GetAgentRunHandoff(GetAgentRunHandoffRequest) returns (GetAgentRunHandoffResponse) {}
 }
 
 message RunAgentTaskRequest {
@@ -50,6 +64,12 @@ message RunAgentTaskRequest {
   // ticket key "FOX-7" becomes "agent/fox-7"). A random "agent/<uuid>" is
   // used when empty. Unused for "ollama:".
   string push_branch = 8;
+  // ticket_uuid is the Rabbit ticket the run works on; recorded on the run.
+  string ticket_uuid = 9;
+  // model is the model an "acp:opencode" run uses, e.g.
+  // "opencode-go/qwen3.8-max" (later from the role's Honeybee model
+  // profile). Required for "acp:opencode"; unused by other providers.
+  string model = 10;
 }
 
 message RunAgentTaskResponse {
@@ -85,6 +105,7 @@ message StreamAgentRunRequest {
 // AgentRunEvent is one relayed event from a running agent session.
 message AgentRunEvent {
   // type: the provider event type, e.g. "agent.message", "agent.tool_use",
+  // "agent.plan", "agent.policy", "agent.guard", "session.steered",
   // "session.status_idle", "session.status_terminated".
   string type = 1;
   // message is human-readable text for message/tool-use events.
@@ -92,4 +113,34 @@ message AgentRunEvent {
   // status is populated on status-change events: "running" | "idle" |
   // "terminated" | "error".
   string status = 3;
+}
+
+message SteerAgentRunRequest {
+  string run_uuid = 1;
+  // message is the text sent to the agent as its next prompt.
+  string message = 2;
+}
+
+message SteerAgentRunResponse {
+  schemas.greyseal.v1.AgentRun data = 1;
+}
+
+message CancelAgentRunRequest {
+  string run_uuid = 1;
+  // reason is recorded on the run as its stop_detail.
+  string reason = 2;
+}
+
+message CancelAgentRunResponse {
+  schemas.greyseal.v1.AgentRun data = 1;
+}
+
+message GetAgentRunHandoffRequest {
+  string run_uuid = 1;
+}
+
+message GetAgentRunHandoffResponse {
+  string run_uuid = 1;
+  string handoff = 2;
+  string handoff_status = 3;
 }

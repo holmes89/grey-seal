@@ -434,3 +434,43 @@ func TestWatchForCompletion_DoesNotRetryAPIErrors(t *testing.T) {
 		t.Fatal("expected the error to be recorded on the run")
 	}
 }
+
+// controlledRunner is a fakeRunner that also reports a stop reason, like the
+// ACP runner.
+type controlledRunner struct {
+	*fakeRunner
+	reason, detail string
+}
+
+func (c *controlledRunner) SteerSession(context.Context, string, string) error  { return nil }
+func (c *controlledRunner) CancelSession(context.Context, string, string) error { return nil }
+func (c *controlledRunner) SessionStop(context.Context, string) (string, string, error) {
+	return c.reason, c.detail, nil
+}
+
+func TestWatchForCompletion_RecordsStopReason(t *testing.T) {
+	runner := &controlledRunner{
+		fakeRunner: &fakeRunner{statusSequence: []statusResult{{"running", ""}, {"terminated", ""}}},
+		reason:     StopReasonLoopGuard,
+		detail:     `loop guard: execute {"command":"go test ./..."} repeated (2 times)`,
+	}
+	repo := newFakeRepo(&greysealv1.AgentRun{Uuid: "run-1", SessionId: "session-1"})
+	svc := newTestService(runner.fakeRunner, repo, &fakePROpener{})
+	svc.watchForCompletion(context.Background(), watchParams{runUUID: "run-1", sessionID: "session-1", runner: runner})
+
+	run := repo.latest("run-1")
+	if run.GetStatus() != "terminated" || run.GetStopReason() != StopReasonLoopGuard || run.GetStopDetail() != runner.detail {
+		t.Fatalf("stop not recorded: status %q, stop_reason %q, stop_detail %q", run.GetStatus(), run.GetStopReason(), run.GetStopDetail())
+	}
+}
+
+// Runners that don't report a stop reason leave it empty.
+func TestWatchForCompletion_NoStopReasonForPlainRunners(t *testing.T) {
+	runner := &fakeRunner{statusSequence: []statusResult{{"terminated", ""}}}
+	repo := newFakeRepo(&greysealv1.AgentRun{Uuid: "run-1", SessionId: "session-1"})
+	svc := newTestService(runner, repo, &fakePROpener{})
+	svc.watchForCompletion(context.Background(), watchParams{runUUID: "run-1", sessionID: "session-1"})
+	if got := repo.latest("run-1").GetStopReason(); got != "" {
+		t.Fatalf("expected no stop reason, got %q", got)
+	}
+}
