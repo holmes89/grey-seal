@@ -248,6 +248,27 @@ OpenCode never routes file or shell I/O through ACP `fs/*` or `terminal/*` (`acp
 - **Tokens.** The token reaches git only through `GIT_CONFIG_COUNT` / `http.extraHeader` in the git process's environment. It never goes on argv or into a config file, and repo URLs carrying credentials are refused.
 - **`Cleanup`** removes the run directory, including directories the agent made read-only.
 
+### Agent sandbox (`lib/repo/sandbox/`)
+
+`sandbox.Spec` describes one run's container and renders it as `docker run` arguments, which Podman also accepts. The run's directory is `$GREYSEAL_RUNS/<run>`, and it holds the only mounts:
+
+| Host | In container | Mode |
+| --- | --- | --- |
+| `<run>/checkout` | same path | rw |
+| bare mirror (`$GREYSEAL_MIRRORS/<repo>.git`) | same path, so the clone's `objects/info/alternates` resolves | ro |
+| `<run>/harness` | `/greyseal/harness` | rw |
+| `<run>/config` | `~/.config/opencode` | ro |
+| `<run>/gitconfig` | `~/.gitconfig` (`core.hooksPath` → the image's empty hooks dir) | ro |
+
+- **Container hardening.** The root filesystem is read-only, `/tmp` is a size-capped tmpfs, and the container runs with `--cap-drop ALL`, `--pids-limit` and `--user <host uid:gid>`.
+- **Writable paths.** `$HOME` is the image's empty, read-only directory. `XDG_*`, the Go caches, `npm_config_cache` and `TMPDIR` all point into `/greyseal/harness`. So the only host-visible writes are the checkout and the harness dir; the integration test proves this.
+- **Spec validation.** `Spec.Validate` refuses a spec that mounts `$HOME` or a parent of it, puts the mirror inside the run dir, or runs as root.
+- **Secrets.** `Spec.Secrets` holds names only. Argv carries `-e NAME`, and `Spec.Command` passes the values in the container CLI's own environment, which holds nothing else from Grey Seal. Secrets therefore never reach argv, a mount or a log.
+- **Logging.** `Spec.LogFields` logs the mount list and secret names. The mount table is not stored on the run yet; `Mount` carries JSON tags so a later column can hold `Spec.Mounts()` as is.
+- **Concurrency.** `sandbox.Limiter` allows one run at a time; `GREYSEAL_MAX_RUNS` raises it.
+- **Snap Docker.** On holmes-server, `GREYSEAL_RUNS` and `GREYSEAL_MIRRORS` must be under `$HOME`, because snap Docker can only bind-mount paths there.
+- **OpenCode service.** OpenCode's background service writes `service.json` into its config dir, which is read-only here. `opencode acp` doesn't need the service, but other OpenCode CLI commands run in the sandbox need `--standalone`.
+
 ## Repository Layer (`lib/repo/`)
 
 All repositories embed `*Conn`, which holds a `*sql.DB`. SQL is built with `Masterminds/squirrel` using the `$N` placeholder format. PostgreSQL arrays (`TEXT[]`) are handled with `lib/pq.Array`. Timestamps are stored as `TIMESTAMP WITH TIME ZONE`.

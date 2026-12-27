@@ -118,6 +118,13 @@ Each run's checkout is a `git clone --shared` of a bare mirror under `$GREYSEAL_
 go test -race ./lib/repo/checkout/
 ```
 
+Workbench runs start the container with the mount table in `lib/repo/sandbox`. The container gets the checkout (rw), the mirror (ro), the harness data dir (rw), the config (ro) and the gitconfig (ro), and nothing else. The test that proves a process in it can write only its checkout and harness dir runs against the built image:
+
+```sh
+make agent-image
+go test -race -tags=integration ./lib/repo/sandbox/
+```
+
 ## Protobuf / Connect-RPC
 
 Schemas live in `schemas/greyseal/v1/`. Generated Go code is committed under `lib/schemas/`. Regenerate with:
