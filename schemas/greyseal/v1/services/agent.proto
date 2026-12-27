@@ -70,6 +70,10 @@ message RunAgentTaskRequest {
   // "opencode-go/qwen3.8-max" (later from the role's Honeybee model
   // profile). Required for "acp:opencode"; unused by other providers.
   string model = 10;
+  // role is the agent role the run plays, e.g. "builder" or "inspector".
+  // It selects the run policy (protected paths, command allowlist, limits)
+  // the run is held to; empty is a builder run.
+  string role = 11;
 }
 
 message RunAgentTaskResponse {

@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	agentsvc "github.com/holmes89/grey-seal/lib/greyseal/agent"
+	"github.com/holmes89/grey-seal/lib/greyseal/agent/policy"
 )
 
 // denyPolicy refuses writes under protected/ and any command but "echo".
@@ -259,4 +260,50 @@ func (s *ClientSuite) TestMessagesSplitOnMessageID() {
 	s.Require().Len(s.s.events, 2)
 	s.Equal("Hello", s.s.events[0].Message)
 	s.Equal("Bye", s.s.events[1].Message)
+}
+
+// The run policy's gate behind fs/write_text_file and terminal/create, for
+// agents that route file and shell I/O through the client.
+func (s *ClientSuite) gateClient() *client {
+	gate, err := policy.NewGate(policy.Builder(), s.root)
+	s.Require().NoError(err)
+	c, err := newClient(s.s, gate, s.root, newTerminals(localCommand, 10*time.Second), zap.NewNop())
+	s.Require().NoError(err)
+	return c
+}
+
+func (s *ClientSuite) TestGateAllowsUnprotectedWrite() {
+	c := s.gateClient()
+	p := filepath.Join(s.root, "lib", "add.go")
+	_, err := c.WriteTextFile(s.ctx, acp.WriteTextFileRequest{Path: p, Content: "package lib\n"})
+	s.Require().NoError(err)
+	s.FileExists(p)
+	s.Empty(s.policyEvents())
+}
+
+func (s *ClientSuite) TestGateRefusesProtectedWrite() {
+	c := s.gateClient()
+	p := filepath.Join(s.root, ".github", "workflows", "ci.yml")
+	_, err := c.WriteTextFile(s.ctx, acp.WriteTextFileRequest{Path: p, Content: "on: push\n"})
+	s.ErrorContains(err, ".github/workflows/ci.yml is protected (.github/**)")
+	s.NoFileExists(p)
+	s.Len(s.policyEvents(), 1)
+}
+
+func (s *ClientSuite) TestGateRefusesCommandOffTheAllowlist() {
+	c := s.gateClient()
+	_, err := c.CreateTerminal(s.ctx, acp.CreateTerminalRequest{Command: "touch", Args: []string{"x"}})
+	s.ErrorContains(err, "touch x")
+	s.ErrorContains(err, "is not on the builder policy's allowlist")
+	s.NoFileExists(filepath.Join(s.root, "x"))
+	s.Len(s.policyEvents(), 1)
+}
+
+func (s *ClientSuite) TestGateRunsAllowedCommand() {
+	c := s.gateClient()
+	resp, err := c.CreateTerminal(s.ctx, acp.CreateTerminalRequest{Command: "git", Args: []string{"status"}})
+	s.Require().NoError(err)
+	_, err = c.WaitForTerminalExit(s.ctx, acp.WaitForTerminalExitRequest{TerminalId: resp.TerminalId})
+	s.Require().NoError(err)
+	s.Empty(s.policyEvents())
 }

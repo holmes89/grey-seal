@@ -30,6 +30,7 @@ import (
 
 	agentsvc "github.com/holmes89/grey-seal/lib/greyseal/agent"
 	"github.com/holmes89/grey-seal/lib/greyseal/agent/guard"
+	"github.com/holmes89/grey-seal/lib/greyseal/agent/policy"
 	"github.com/holmes89/grey-seal/lib/repo/opencodeconfig"
 )
 
@@ -65,7 +66,8 @@ var _ agentsvc.SessionRunner = (*SessionRunner)(nil)
 // SessionRunner drives ACP agent runs.
 type SessionRunner struct {
 	launcher Launcher
-	policy   Policy
+	policies policy.Source
+	policy   Policy // overrides the per-run gate when set
 	guard    *guard.Guard
 	agents   map[string]bool
 	mcp      []MCPServer
@@ -84,8 +86,16 @@ type SessionRunner struct {
 // Option configures a SessionRunner.
 type Option func(*SessionRunner)
 
-// WithPolicy sets the policy consulted for permissions, writes and
-// commands. The default is AllowAll.
+// WithPolicySource sets where each run's RunPolicy comes from, by the
+// request's role. The default is policy.Builtin: the builder and inspector
+// policies as Honeybee seeds them. The policy gates permissions, writes and
+// commands, sets the run's limits, and is checked against the diff before a
+// finished run is reported.
+func WithPolicySource(src policy.Source) Option { return func(r *SessionRunner) { r.policies = src } }
+
+// WithPolicy replaces the run policy's gate with p for permissions, writes
+// and commands on every run. The run policy's limits and diff check still
+// apply.
 func WithPolicy(p Policy) Option { return func(r *SessionRunner) { r.policy = p } }
 
 // WithGuard sets the loop guard. The default is a guard over an in-memory
@@ -124,7 +134,7 @@ func WithTimeouts(run, handshake, cancelGrace time.Duration) Option {
 func NewSessionRunner(launcher Launcher, logger *zap.Logger, opts ...Option) *SessionRunner {
 	r := &SessionRunner{
 		launcher:        launcher,
-		policy:          AllowAll{},
+		policies:        policy.Builtin{},
 		guard:           guard.New(guard.NewMemoryStore(0)),
 		agents:          map[string]bool{"opencode": true},
 		logger:          logger,
@@ -142,7 +152,7 @@ func NewSessionRunner(launcher Launcher, logger *zap.Logger, opts ...Option) *Se
 
 // StartSession validates the provider, starts the run in the background and
 // returns the runner's session ID at once.
-func (r *SessionRunner) StartSession(_ context.Context, req agentsvc.RunAgentTaskRequest) (string, error) {
+func (r *SessionRunner) StartSession(ctx context.Context, req agentsvc.RunAgentTaskRequest) (string, error) {
 	agent, ok := strings.CutPrefix(req.Provider, ProviderPrefix)
 	if !ok || !r.agents[agent] {
 		return "", fmt.Errorf("acprunner: unsupported provider %q (agents: %s)", req.Provider, strings.Join(r.agentNames(), ", "))
@@ -154,14 +164,22 @@ func (r *SessionRunner) StartSession(_ context.Context, req agentsvc.RunAgentTas
 	if err != nil {
 		return "", err
 	}
+	if r.policies == nil {
+		return "", errors.New("acprunner: no run policy source")
+	}
+	rp, err := r.policies.RunPolicy(ctx, req.Role)
+	if err != nil {
+		// A run never starts without its policy.
+		return "", fmt.Errorf("acprunner: run policy: %w", err)
+	}
 	id := uuid.New().String()
 	s := newSession()
 	r.mu.Lock()
 	r.sessions[id] = s
 	r.mu.Unlock()
 
-	r.logger.Info("acp run starting", zap.String("session_id", id), zap.String("agent", agent), zap.String("model", req.Model))
-	go r.run(id, agent, s, req, env)
+	r.logger.Info("acp run starting", zap.String("session_id", id), zap.String("agent", agent), zap.String("model", req.Model), zap.String("policy", rp.Slug))
+	go r.run(id, agent, s, req, rp, env)
 	return id, nil
 }
 
@@ -277,6 +295,16 @@ func (r *SessionRunner) SessionStop(_ context.Context, sessionID string) (string
 	return s.stopReason, s.stopDetail, nil
 }
 
+// Refusals returns every policy refusal of the run, in order: the
+// agent.policy messages the handoff lists.
+func (r *SessionRunner) Refusals(sessionID string) ([]string, error) {
+	s, err := r.session(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return s.refusalList(), nil
+}
+
 // Usage returns the last usage_update the agent sent.
 func (r *SessionRunner) Usage(sessionID string) (Usage, error) {
 	s, err := r.session(sessionID)
@@ -321,11 +349,15 @@ func (r *SessionRunner) StreamSession(ctx context.Context, sessionID string, str
 }
 
 // run drives one session from launch to stop reason.
-func (r *SessionRunner) run(id, agent string, s *session, req agentsvc.RunAgentTaskRequest, env []string) {
-	ctx, cancel := context.WithTimeout(context.Background(), r.runTimeout)
+func (r *SessionRunner) run(id, agent string, s *session, req agentsvc.RunAgentTaskRequest, rp policy.RunPolicy, env []string) {
+	limit := r.runTimeout
+	if rp.RunTimeout > 0 && rp.RunTimeout < limit {
+		limit = rp.RunTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 
-	stop, acpStop, detail, err := r.drive(ctx, id, agent, s, req, env)
+	stop, acpStop, detail, err := r.drive(ctx, id, agent, s, req, rp, limit, env)
 	if err != nil {
 		r.logger.Error("acp run failed", zap.String("session_id", id), zap.String("stop_reason", stop), zap.Error(err))
 		s.emit(agentsvc.AgentRunEvent{Type: agentsvc.EventMessage, Message: "run failed: " + err.Error(), Status: "error"})
@@ -337,7 +369,7 @@ func (r *SessionRunner) run(id, agent string, s *session, req agentsvc.RunAgentT
 	r.logger.Info("acp run finished", zap.String("session_id", id), zap.String("stop_reason", stop), zap.String("acp_stop_reason", acpStop))
 }
 
-func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session, req agentsvc.RunAgentTaskRequest, env []string) (stop, acpStop, detail string, err error) {
+func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session, req agentsvc.RunAgentTaskRequest, rp policy.RunPolicy, limit time.Duration, env []string) (stop, acpStop, detail string, err error) {
 	proc, err := r.launcher.Launch(ctx, LaunchSpec{RunID: id, Agent: agent, Request: req, Env: env})
 	if err != nil {
 		return agentsvc.StopReasonError, "", "", fmt.Errorf("launch %s: %w", agent, err)
@@ -352,18 +384,38 @@ func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session,
 
 	var terms *terminals
 	if proc.Command != nil {
-		terms = newTerminals(proc.Command, r.terminalTimeout)
+		cmdLimit := r.terminalTimeout
+		if rp.CommandTimeout > 0 {
+			cmdLimit = rp.CommandTimeout
+		}
+		terms = newTerminals(proc.Command, cmdLimit)
 		defer terms.closeAll()
 	}
-	if r.guard != nil {
+	decide := r.policy
+	if decide == nil {
+		gate, err := policy.NewGate(rp, proc.Checkout)
+		if err != nil {
+			return agentsvc.StopReasonError, "", "", err
+		}
+		decide = gate
+	}
+	// The diff check's base: the commit the checkout starts at, before the
+	// agent can change anything.
+	base, err := policy.StartCommit(ctx, proc.Checkout)
+	if err != nil {
+		r.logger.Warn("acp run: no diff check (checkout has no start commit)", zap.String("session_id", id), zap.Error(err))
+		base = ""
+	}
+	g := r.guard.WithLimit(rp.MaxFailedAttempts)
+	if g != nil {
 		defer func() {
 			// The run is over; its guard state is no longer needed.
-			if cerr := r.guard.Clear(context.WithoutCancel(ctx), id); cerr != nil {
+			if cerr := g.Clear(context.WithoutCancel(ctx), id); cerr != nil {
 				r.logger.Warn("loop guard: clearing run state", zap.String("session_id", id), zap.Error(cerr))
 			}
 		}()
 	}
-	c, err := newGuardedClient(s, r.policy, r.guard, id, proc.Checkout, terms, r.logger)
+	c, err := newGuardedClient(s, decide, g, id, proc.Checkout, terms, r.logger)
 	if err != nil {
 		return agentsvc.StopReasonError, "", "", err
 	}
@@ -408,7 +460,7 @@ func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session,
 		if err != nil {
 			s.nextTurn(false)
 			stop := failStop(err, ctx)
-			return stop, "", r.stopDetail(stop, s, ""), fmt.Errorf("session/prompt: %w", err)
+			return stop, "", r.stopDetail(stop, s, "", limit), fmt.Errorf("session/prompt: %w", err)
 		}
 		acpStop = string(resp.StopReason)
 		refused := s.wasRefused()
@@ -424,8 +476,28 @@ func (r *SessionRunner) drive(ctx context.Context, id, agent string, s *session,
 			continue
 		}
 		stop, err := r.classify(ctx, s, resp.StopReason, refused)
-		return stop, acpStop, r.stopDetail(stop, s, acpStop), err
+		if err == nil && stop == agentsvc.StopReasonFinished && base != "" {
+			stop, err = r.checkDiff(ctx, id, s, rp, proc.Checkout, base)
+		}
+		return stop, acpStop, r.stopDetail(stop, s, acpStop, limit), err
 	}
+}
+
+// checkDiff is the backstop before a finished run's work can be pushed:
+// any protected path changed since the start commit, with or without a
+// permission request, fails the run with stop reason policy.
+func (r *SessionRunner) checkDiff(ctx context.Context, id string, s *session, rp policy.RunPolicy, checkout, base string) (string, error) {
+	changes, err := policy.CheckDiff(context.WithoutCancel(ctx), rp, checkout, base)
+	if err != nil {
+		return agentsvc.StopReasonError, fmt.Errorf("diff check: %w", err)
+	}
+	if len(changes) == 0 {
+		return agentsvc.StopReasonFinished, nil
+	}
+	msg := "diff check: " + policy.DescribeChanges(changes)
+	s.refused(msg)
+	r.logger.Info("acp run failed the diff check", zap.String("session_id", id), zap.Int("protected_changes", len(changes)))
+	return agentsvc.StopReasonPolicy, nil
 }
 
 // classify maps a final turn's ACP stop reason to the run's stop reason.
@@ -462,7 +534,7 @@ func (r *SessionRunner) classify(ctx context.Context, s *session, acpStop acp.St
 }
 
 // stopDetail is the line recorded with the stop reason.
-func (r *SessionRunner) stopDetail(stop string, s *session, acpStop string) string {
+func (r *SessionRunner) stopDetail(stop string, s *session, acpStop string, limit time.Duration) string {
 	switch stop {
 	case agentsvc.StopReasonCancelled:
 		if _, reason := s.cancelState(); reason != "" {
@@ -476,7 +548,7 @@ func (r *SessionRunner) stopDetail(stop string, s *session, acpStop string) stri
 	case agentsvc.StopReasonPolicy:
 		return s.refusalDetail()
 	case agentsvc.StopReasonTimeout:
-		return fmt.Sprintf("run time limit (%s) reached", r.runTimeout)
+		return fmt.Sprintf("run time limit (%s) reached", limit)
 	case agentsvc.StopReasonError:
 		if acpStop != "" {
 			return "agent stopped: " + acpStop
