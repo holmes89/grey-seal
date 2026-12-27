@@ -231,6 +231,23 @@ OpenCode never routes file or shell I/O through ACP `fs/*` or `terminal/*` (`acp
 - **No root.** The image has no setuid or setgid binaries.
 - **No `no-new-privileges`.** The snap Docker on holmes-server refuses any container started with `--security-opt no-new-privileges` (`exec: operation not permitted`), so the sandbox does not depend on it.
 
+### Agent checkout (`lib/repo/checkout/`)
+
+`checkout.Mirrors` keeps one bare mirror per repository at `$GREYSEAL_MIRRORS/<repo>.git`, and gives each run a `git clone --shared` of it at `$GREYSEAL_RUNS/<run>/checkout`. The clone borrows the mirror's objects through `objects/info/alternates`, and new commits land in the clone's own `.git`.
+
+- **`Ensure`** creates the mirror on first use (`clone --mirror`, with `gc.auto=0` and `maintenance.auto=false`) and fetches it before each run.
+- **Pruning.** `fetch --prune` only runs when no run is live, and `Prune` (`gc --prune=now`) refuses with `ErrRunsLive` while any run exists. A run is live while its directory exists. One `Mirrors` serializes its own fetches, clones and prunes.
+- **`Clone`** checks out the run's branch: `origin/<branch>` if the remote has it, otherwise a new branch from the base (default: the mirror's HEAD). The clone's origin is the mirror, which is read-only in the sandbox, so the agent can't push.
+- **`BranchFor`** returns the ticket's branch, then `PREFIX/slug/<index>`, then `agent/<run uuid>`.
+- **`Publish`** pushes through the mirror, never through the checkout:
+  - The agent can write the checkout's `.git/config` and hooks, so the host never runs git with a used checkout as its working repository.
+  - Publish first refuses a checkout whose `.git` is not a plain directory, has a `commondir` redirect, or borrows objects from anything other than the mirror.
+  - It then runs `git -C <mirror> fetch <checkout>/.git +refs/heads/<branch>:refs/heads/<branch>`. Only upload-pack reads the checkout.
+  - It pushes `refs/heads/<branch>` from the mirror to the URL in the mirror's config, as a fast-forward only.
+- **Host git environment.** Every host git command runs without system or global config, with prompts off, and with `-c core.hooksPath=/dev/null -c core.fsmonitor=false`.
+- **Tokens.** The token reaches git only through `GIT_CONFIG_COUNT` / `http.extraHeader` in the git process's environment. It never goes on argv or into a config file, and repo URLs carrying credentials are refused.
+- **`Cleanup`** removes the run directory, including directories the agent made read-only.
+
 ### Agent sandbox (`lib/repo/sandbox/`)
 
 `sandbox.Spec` describes one run's container and renders it as `docker run` arguments, which Podman also accepts. The run's directory is `$GREYSEAL_RUNS/<run>`, and it holds the only mounts:
