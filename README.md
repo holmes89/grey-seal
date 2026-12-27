@@ -112,6 +112,12 @@ docker run --rm -it --network none --read-only --tmpfs /tmp:rw,size=256m --cap-d
 
 Set `CONTAINER_RUNTIME=podman` to build with Podman.
 
+Each run's checkout is a `git clone --shared` of a bare mirror under `$GREYSEAL_MIRRORS`, created under `$GREYSEAL_RUNS/<run>/checkout` by `lib/repo/checkout`. The host publishes the run's branch through the mirror. The package's tests build fixture repos locally and need only `git`:
+
+```sh
+go test -race ./lib/repo/checkout/
+```
+
 ## Protobuf / Connect-RPC
 
 Schemas live in `schemas/greyseal/v1/`. Generated Go code is committed under `lib/schemas/`. Regenerate with:
