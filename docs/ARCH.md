@@ -212,9 +212,21 @@ Each run is held to its role's run policy (`lib/greyseal/agent/policy`; `RunAgen
 
   The same gate decides `fs/write_text_file` and `terminal/create` for agents that use them. The policy also sets the run timeout, the terminal command timeout and the guard's failed-attempt limit. As a backstop, the runner records the checkout's commit before the agent starts. When the agent ends its turn, it lists every changed path (commits, staged, unstaged and untracked) and stops the run with `policy` if any is protected. `policy.CheckDiff` is the same check, for the push step to call before pushing. Every refusal is an `agent.policy` event and is listed by `SessionRunner.Refusals` for the handoff.
 
+Each ACP run is also held to its role's model profile (`lib/greyseal/agent/modelprofile`). Honeybee owns the profiles, and `modelprofile.Builtin` mirrors its builder and inspector seeds.
+
+At start, the agent service checks the request against the profile:
+  - The model is filled in when empty and must be one of the profile's models.
+  - The model's family must be one the profile allows.
+  - Its retention must suit the repository: zero day on a private repository, and repositories count as private until a visibility lookup is wired. Contributor models are never allowed, and an agreement past its last day counts as standard.
+  - A role the profile is independent of must not have run on the same ticket with the same family. This is how an inspector is held to a different family from the builder.
+
+A refusal is `FAILED_PRECONDITION`. Each run records its role, model and model family (migration 7).
+
+The runner caps spend. The cap is the profile's `spend_cap_bps` share of the model's monthly allowance in USD (`acprunner.WithAllowances`), and a capped run whose model has no configured allowance is refused at start. The cumulative cost in each `usage_update` is compared with the cap. Reaching it, or a cost reported in another currency, emits `agent.budget`, rejects any further permission request and sends `session/cancel`. The run ends with stop reason `budget`. `SessionRunner.Spend` reports the spend and the cap. Nothing in grey-seal turns on Go's "Use balance", and the cap is meant to stop a run before the allowance runs out.
+
 Guard state lives under `greyseal:run:<session>:calls` and `greyseal:run:<session>:attempts` with a TTL (`lib/repo/runstate`, or in memory when there is no Redis client), and is cleared when the run ends.
 
-The run ends on the prompt's stop reason. The final `session.status_terminated` carries the stop reason (`finished`, `cancelled`, `loop_guard`, `policy`, `timeout`, `error`). A guard trip counts as `loop_guard`, and a `cancelled` after a refusal counts as `policy`. Recorded sessions in `lib/repo/acptest` replay it in tests. It is enabled with `agent.WithACPRunner` and not yet wired in `cmd/api`: there is no sandbox launcher yet, and ACP agents never run on the host.
+The run ends on the prompt's stop reason. The final `session.status_terminated` carries the stop reason (`finished`, `cancelled`, `loop_guard`, `policy`, `budget`, `timeout`, `error`). A guard trip counts as `loop_guard`, and a `cancelled` after a refusal counts as `policy`. Recorded sessions in `lib/repo/acptest` replay it in tests. It is enabled with `agent.WithACPRunner` and not yet wired in `cmd/api`: there is no sandbox launcher yet, and ACP agents never run on the host.
 
 An `acp:opencode` run calls OpenCode Go directly. LiteLLM stays local-only.
 

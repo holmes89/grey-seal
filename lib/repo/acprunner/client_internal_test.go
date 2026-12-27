@@ -307,3 +307,26 @@ func (s *ClientSuite) TestGateRunsAllowedCommand() {
 	s.Require().NoError(err)
 	s.Empty(s.policyEvents())
 }
+
+// Spend in another currency can't be held to a USD cap: the run stops.
+func (s *ClientSuite) TestSpendInAnotherCurrencyStopsTheRun() {
+	sess := newSession()
+	sess.capUSD = 2
+	s.Nil(sess.setUsage(Usage{CostAmount: 1, CostCurrency: "USD"}, true))
+	s.Empty(sess.budgetStop())
+	s.Nil(sess.setUsage(Usage{}, false), "no cost reported: nothing to compare")
+	sess.setUsage(Usage{CostAmount: 0.5, CostCurrency: "EUR"}, true)
+	s.Contains(sess.budgetStop(), "spend is reported in EUR")
+}
+
+// A permission asked after the cap is reached is rejected, and not as a
+// policy refusal.
+func (s *ClientSuite) TestPermissionRejectedOverBudget() {
+	s.s.capUSD = 1
+	s.s.setUsage(Usage{CostAmount: 1.5, CostCurrency: "USD"}, true)
+	resp, err := s.c.RequestPermission(s.ctx, permissionRequest(s, acp.PermissionOptionKindAllowOnce, acp.PermissionOptionKindRejectOnce))
+	s.Require().NoError(err)
+	s.Require().NotNil(resp.Outcome.Selected)
+	s.Equal(acp.PermissionOptionId("reject_once-id"), resp.Outcome.Selected.OptionId)
+	s.Empty(s.policyEvents())
+}

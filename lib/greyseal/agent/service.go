@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/holmes89/grey-seal/lib/greyseal/agent/modelprofile"
 	greysealv1 "github.com/holmes89/grey-seal/lib/schemas/greyseal/v1"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -38,6 +39,12 @@ type agentService struct {
 	prOpener     PullRequestOpener
 	logger       *zap.Logger
 
+	// profiles and visibility decide whether an ACP run may start on its
+	// role's model profile (WithModelProfiles, WithRepoVisibility).
+	profiles   modelprofile.Source
+	visibility modelprofile.Visibility
+	now        func() time.Time
+
 	// systemGithubToken is used for a run whose request leaves GithubToken
 	// empty — same "configure once, reuse every run" pattern as beaver's
 	// own GITHUB_TOKEN handling. "" disables the fallback (the request must
@@ -64,6 +71,20 @@ func WithACPRunner(r SessionRunner) Option {
 	return func(srv *agentService) { srv.acpRunner = r }
 }
 
+// WithModelProfiles sets where an ACP run's model profile comes from, by
+// role. The default is modelprofile.Builtin: the builder and inspector
+// profiles as Honeybee seeds them.
+func WithModelProfiles(src modelprofile.Source) Option {
+	return func(srv *agentService) { srv.profiles = src }
+}
+
+// WithRepoVisibility sets how a run's repository is found to be private.
+// The default, modelprofile.AssumePrivate, holds every run to the private
+// rule (zero-day retention).
+func WithRepoVisibility(v modelprofile.Visibility) Option {
+	return func(srv *agentService) { srv.visibility = v }
+}
+
 func NewAgentService(runner, ollamaRunner SessionRunner, repo AgentRunRepository, prOpener PullRequestOpener, systemGithubToken string, logger *zap.Logger, opts ...Option) AgentService {
 	srv := &agentService{
 		runner:            runner,
@@ -75,6 +96,9 @@ func NewAgentService(runner, ollamaRunner SessionRunner, repo AgentRunRepository
 		pollInterval:      defaultWatchPollInterval,
 		watchTimeout:      defaultWatchTimeout,
 		prRetryDelays:     defaultPRRetryDelays,
+		profiles:          modelprofile.Builtin{},
+		visibility:        modelprofile.AssumePrivate{},
+		now:               time.Now,
 	}
 	for _, o := range opts {
 		o(srv)
@@ -233,8 +257,14 @@ func (srv *agentService) runACPTask(ctx context.Context, req RunAgentTaskRequest
 		return nil, fmt.Errorf("provider %q requested but the ACP runner is not configured", req.Provider)
 	}
 
+	model, err := srv.checkModelProfile(ctx, &req)
+	if err != nil {
+		return nil, err
+	}
+
 	runUUID := uuid.New().String()
-	srv.logger.Info("starting agent run", zap.String("provider", req.Provider), zap.String("uuid", runUUID))
+	srv.logger.Info("starting agent run", zap.String("provider", req.Provider), zap.String("uuid", runUUID),
+		zap.String("role", req.Role), zap.String("model", model.ID))
 
 	sessionID, err := srv.acpRunner.StartSession(ctx, req)
 	if err != nil {
@@ -251,9 +281,12 @@ func (srv *agentService) runACPTask(ctx context.Context, req RunAgentTaskRequest
 		SessionId:  sessionID,
 		TicketUuid: req.TicketUUID,
 		// The ACP agent runs in the run's sandbox container (GREY-46).
-		Isolation: IsolationContainer,
-		CreatedAt: now,
-		UpdatedAt: now,
+		Isolation:   IsolationContainer,
+		Role:        req.Role,
+		Model:       model.ID,
+		ModelFamily: model.Family,
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}
 	if err := srv.repo.Create(ctx, run); err != nil {
 		srv.logger.Error("failed to persist agent run", zap.Error(err))
@@ -270,6 +303,50 @@ func (srv *agentService) runACPTask(ctx context.Context, req RunAgentTaskRequest
 	})
 
 	return run, nil
+}
+
+// checkModelProfile applies the role's model profile before an ACP run
+// starts. It fills in the role (builder when empty) and the model (the
+// profile's preferred one when empty), and refuses, with an error wrapping
+// modelprofile.ErrRefused, a model outside the profile, a family the
+// profile doesn't allow, retention too loose for the repository, or an
+// inspector on the same family as the builder run on the ticket.
+func (srv *agentService) checkModelProfile(ctx context.Context, req *RunAgentTaskRequest) (modelprofile.Model, error) {
+	if req.Role == "" {
+		req.Role = modelprofile.RoleBuilder
+	}
+	profile, err := srv.profiles.ModelProfile(ctx, req.Role)
+	if err != nil {
+		return modelprofile.Model{}, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+	}
+	model, err := profile.Choose(req.Model)
+	if err != nil {
+		return modelprofile.Model{}, err
+	}
+	req.Model = model.ID
+
+	private, err := srv.visibility.Private(ctx, req.RepoURL)
+	if err != nil {
+		// Unknown visibility: hold the run to the private rule.
+		srv.logger.Warn("repository visibility unknown; treating it as private", zap.Error(err))
+		private = true
+	}
+	var prior []modelprofile.Prior
+	if req.TicketUUID != "" && len(profile.IndependentOf) > 0 {
+		runs, err := srv.repo.List(ctx, "", 0, map[string][]any{"ticket_uuid": {req.TicketUUID}})
+		if err != nil {
+			return modelprofile.Model{}, fmt.Errorf("reading the ticket's earlier runs: %w", err)
+		}
+		for _, r := range runs {
+			prior = append(prior, modelprofile.Prior{Role: r.GetRole(), Model: r.GetModel(), Family: r.GetModelFamily()})
+		}
+	}
+	check := modelprofile.Check{Profile: profile, Model: model, Private: private, Prior: prior, Day: srv.now()}
+	if err := check.Allow(); err != nil {
+		srv.logger.Info("agent run refused by its model profile", zap.String("role", req.Role), zap.String("model", model.ID), zap.Error(err))
+		return modelprofile.Model{}, err
+	}
+	return model, nil
 }
 
 // withBranchInstructions appends the branch/PR instructions every agent run

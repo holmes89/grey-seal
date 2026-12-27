@@ -18,6 +18,7 @@ import (
 
 	agentsvc "github.com/holmes89/grey-seal/lib/greyseal/agent"
 	"github.com/holmes89/grey-seal/lib/greyseal/agent/guard"
+	"github.com/holmes89/grey-seal/lib/greyseal/agent/modelprofile"
 	"github.com/holmes89/grey-seal/lib/greyseal/agent/policy"
 	"github.com/holmes89/grey-seal/lib/repo/acprunner"
 	"github.com/holmes89/grey-seal/lib/repo/acptest"
@@ -29,6 +30,10 @@ import (
 const testGoKey = "sk-ocgo-test-0123456789abcdefghijklmnopqrstuvwxyz"
 
 const testModel = "opencode-go/qwen3.8-max"
+
+// testAllowances gives the test model a $60 monthly allowance: a $3 cap at
+// the builder profile's 5%.
+var testAllowances = map[string]float64{testModel: 60}
 
 func goRequest(brief string) agentsvc.RunAgentTaskRequest {
 	return agentsvc.RunAgentTaskRequest{Provider: "acp:opencode", TaskDescription: brief, Model: testModel}
@@ -130,7 +135,7 @@ func (s *RunnerSuite) replayWith(name string, h replayHooks, opts ...acprunner.O
 	fx, err := acptest.LoadAt(name, checkout)
 	s.Require().NoError(err)
 	l := &replayLauncher{t: t, fx: fx, checkout: checkout, gate: h.gate}
-	r := acprunner.NewSessionRunner(l, zap.NewNop(), append([]acprunner.Option{acprunner.WithGoAPIKey(testGoKey)}, opts...)...)
+	r := acprunner.NewSessionRunner(l, zap.NewNop(), append([]acprunner.Option{acprunner.WithGoAPIKey(testGoKey), acprunner.WithAllowances(testAllowances)}, opts...)...)
 
 	req := goRequest("the brief")
 	req.Role = h.role
@@ -431,7 +436,7 @@ func (s *RunnerSuite) waitStop(r *acprunner.SessionRunner, id string) string {
 }
 
 func (s *RunnerSuite) TestLaunchFailureStopsWithError() {
-	r := acprunner.NewSessionRunner(failingLauncher{}, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey))
+	r := acprunner.NewSessionRunner(failingLauncher{}, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey), acprunner.WithAllowances(testAllowances))
 	id, err := r.StartSession(context.Background(), goRequest("x"))
 	s.Require().NoError(err)
 	s.Equal(agentsvc.StopReasonError, s.waitStop(r, id))
@@ -443,7 +448,7 @@ func (s *RunnerSuite) TestLaunchFailureStopsWithError() {
 
 func (s *RunnerSuite) TestUnresponsiveAgentTimesOut() {
 	l := silentLauncher{stopped: make(chan struct{})}
-	r := acprunner.NewSessionRunner(l, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey), acprunner.WithTimeouts(time.Second, 100*time.Millisecond, 50*time.Millisecond))
+	r := acprunner.NewSessionRunner(l, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey), acprunner.WithAllowances(testAllowances), acprunner.WithTimeouts(time.Second, 100*time.Millisecond, 50*time.Millisecond))
 	id, err := r.StartSession(context.Background(), goRequest("x"))
 	s.Require().NoError(err)
 	s.Equal(agentsvc.StopReasonTimeout, s.waitStop(r, id))
@@ -637,7 +642,7 @@ func (s *RunnerSuite) TestOpenCodeConfigAndKeyAreRunEnv() {
 	fx, err := acptest.LoadAt(acptest.RunAllowAll, checkout)
 	s.Require().NoError(err)
 	l := &replayLauncher{t: s.T(), fx: fx, checkout: checkout}
-	r := acprunner.NewSessionRunner(l, zap.New(core), acprunner.WithGoAPIKey(testGoKey))
+	r := acprunner.NewSessionRunner(l, zap.New(core), acprunner.WithGoAPIKey(testGoKey), acprunner.WithAllowances(testAllowances))
 	id, err := r.StartSession(context.Background(), goRequest("the brief"))
 	s.Require().NoError(err)
 	var events []agentsvc.AgentRunEvent
@@ -672,7 +677,7 @@ func (s *RunnerSuite) TestOpenCodeConfigAndKeyAreRunEnv() {
 }
 
 func (s *RunnerSuite) TestOpenCodeRunNeedsAGoModelAndKey() {
-	r := acprunner.NewSessionRunner(nil, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey))
+	r := acprunner.NewSessionRunner(nil, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey), acprunner.WithAllowances(testAllowances))
 	_, err := r.StartSession(context.Background(), agentsvc.RunAgentTaskRequest{Provider: "acp:opencode", TaskDescription: "x"})
 	s.ErrorContains(err, "model is required")
 	_, err = r.StartSession(context.Background(), agentsvc.RunAgentTaskRequest{Provider: "acp:opencode", TaskDescription: "x", Model: "litellm/qwen-coder"})
@@ -750,7 +755,7 @@ func (s *RunnerSuite) TestInspectorRoleCannotEdit() {
 }
 
 func (s *RunnerSuite) TestUnknownRoleRefusedAtStart() {
-	r := acprunner.NewSessionRunner(failingLauncher{}, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey))
+	r := acprunner.NewSessionRunner(failingLauncher{}, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey), acprunner.WithAllowances(testAllowances))
 	req := goRequest("x")
 	req.Role = "deployer"
 	_, err := r.StartSession(context.Background(), req)
@@ -800,7 +805,7 @@ func (s *RunnerSuite) TestRunTimeoutFromPolicy() {
 	p := policy.Builder()
 	p.RunTimeout = 300 * time.Millisecond
 	l := silentLauncher{stopped: make(chan struct{})}
-	r := acprunner.NewSessionRunner(l, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey),
+	r := acprunner.NewSessionRunner(l, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey), acprunner.WithAllowances(testAllowances),
 		acprunner.WithPolicySource(policy.Static(p)), acprunner.WithTimeouts(time.Hour, time.Hour, 50*time.Millisecond))
 	start := time.Now()
 	id, err := r.StartSession(context.Background(), goRequest("x"))
@@ -808,4 +813,60 @@ func (s *RunnerSuite) TestRunTimeoutFromPolicy() {
 	s.Equal(agentsvc.StopReasonTimeout, s.waitStop(r, id))
 	// The runner's own limits are an hour: only the policy's stopped it.
 	s.Less(time.Since(start), 5*time.Second)
+}
+
+// --- Spend cap (GREY-58) ---
+
+// The spend-cap fixture spends $0.90, $1.80, $2.70 and $3.60. With a $40
+// allowance the builder's 5% cap is $2: the run stops on budget once the
+// third check's spend is reported, and sends session/cancel.
+func (s *RunnerSuite) TestSpendCapStopsRunWithBudget() {
+	r := s.replay(acptest.SpendCap, acprunner.WithAllowances(map[string]float64{testModel: 40}))
+	s.Equal(agentsvc.StopReasonBudget, r.stop)
+	budget := r.ofType(agentsvc.EventBudget)
+	s.Require().Len(budget, 1)
+	s.Equal("spent $2.70 of the run's $2.00 cap", budget[0].Message)
+
+	_, detail, err := r.r.SessionStop(context.Background(), r.id)
+	s.Require().NoError(err)
+	s.Equal(budget[0].Message, detail)
+	spent, capUSD, err := r.r.Spend(r.id)
+	s.Require().NoError(err)
+	s.InDelta(2.0, capUSD, 1e-9)
+	s.GreaterOrEqual(spent, 2.7)
+	s.Eventually(func() bool { return r.l.conn.Agent.Cancels() >= 1 }, 5*time.Second, 10*time.Millisecond)
+	for _, a := range r.l.conn.Agent.Answers() {
+		s.NotEqual("allow_always", a.Kind)
+	}
+	s.Empty(r.ofType(agentsvc.EventPolicy), "a budget stop is not a policy refusal")
+}
+
+// Under the cap the same run finishes, and its spend is reported.
+func (s *RunnerSuite) TestSpendUnderCapFinishes() {
+	r := s.replay(acptest.SpendCap, acprunner.WithAllowances(map[string]float64{testModel: 100}))
+	s.Equal(agentsvc.StopReasonFinished, r.stop)
+	s.Empty(r.ofType(agentsvc.EventBudget))
+	spent, capUSD, err := r.r.Spend(r.id)
+	s.Require().NoError(err)
+	s.InDelta(3.6, spent, 1e-9)
+	s.InDelta(5.0, capUSD, 1e-9)
+}
+
+// A capped profile needs the model's allowance: without it the run can't
+// be bounded and is refused at start.
+func (s *RunnerSuite) TestCappedRunNeedsAnAllowance() {
+	r := acprunner.NewSessionRunner(failingLauncher{}, zap.NewNop(), acprunner.WithGoAPIKey(testGoKey))
+	_, err := r.StartSession(context.Background(), goRequest("x"))
+	s.ErrorContains(err, `no monthly allowance configured for "opencode-go/qwen3.8-max"`)
+}
+
+// A profile with no cap needs no allowance.
+func (s *RunnerSuite) TestUncappedProfile() {
+	p := modelprofile.Builder()
+	p.SpendCapBps = 0
+	r := s.replay(acptest.SpendCap, acprunner.WithModelProfiles(modelprofile.Static(p)), acprunner.WithAllowances(nil))
+	s.Equal(agentsvc.StopReasonFinished, r.stop)
+	_, capUSD, err := r.r.Spend(r.id)
+	s.Require().NoError(err)
+	s.Zero(capUSD)
 }

@@ -58,6 +58,10 @@ const (
 	// allowed once and each exiting 1, then end_turn. For the loop guard's
 	// failed-attempt limit.
 	FailingAttempts = "failing-attempts"
+	// SpendCap is hand-built: four different shell checks, each allowed
+	// once and passing, with a usage_update after each whose cumulative
+	// cost is $0.90, $1.80, $2.70 and $3.60. For the spend cap.
+	SpendCap = "spend-cap"
 )
 
 // Record is one line of a recording: a JSON-RPC message in one direction,

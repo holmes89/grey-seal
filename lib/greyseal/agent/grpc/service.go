@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	entity "github.com/holmes89/grey-seal/lib/greyseal/agent"
+	"github.com/holmes89/grey-seal/lib/greyseal/agent/modelprofile"
 	services "github.com/holmes89/grey-seal/lib/schemas/greyseal/v1/services"
 	"github.com/holmes89/grey-seal/lib/schemas/greyseal/v1/services/servicesv1connect"
 )
@@ -38,7 +39,7 @@ func (h *AgentHandler) RunAgentTask(ctx context.Context, req *connect.Request[se
 		Role:            req.Msg.GetRole(),
 	})
 	if err != nil {
-		return nil, err
+		return nil, runError(err)
 	}
 	return connect.NewResponse(&services.RunAgentTaskResponse{Data: run}), nil
 }
@@ -121,6 +122,18 @@ func validRunUUID(id string) error {
 		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("run_uuid %q is not a UUID", id))
 	}
 	return nil
+}
+
+// runError maps a refused start: a model profile refusal is
+// FAILED_PRECONDITION, a bad request INVALID_ARGUMENT.
+func runError(err error) error {
+	switch {
+	case errors.Is(err, modelprofile.ErrRefused):
+		return connect.NewError(connect.CodeFailedPrecondition, err)
+	case errors.Is(err, entity.ErrInvalidRequest):
+		return connect.NewError(connect.CodeInvalidArgument, err)
+	}
+	return err
 }
 
 // controlError maps the service's steer and cancel errors to status codes.

@@ -95,6 +95,21 @@ func main() {
 		fmt.Fprintf(os.Stderr, "fixturegen: failing-attempts: %v\n", err)
 		os.Exit(1)
 	}
+	checks := []string{"go test ./...", "go vet ./...", "make lint", "make test"}
+	spend := shellOpts{passing: true, costs: []float64{0.9, 1.8, 2.7, 3.6}}
+	if err := writeShellFixtureWith(filepath.Join(*dst, "spend-cap.jsonl"), "ses_spendfixture0000000000", checks, spend); err != nil {
+		fmt.Fprintf(os.Stderr, "fixturegen: spend-cap: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// shellOpts varies a hand-built shell fixture.
+type shellOpts struct {
+	// passing makes every command succeed (exit 0) instead of failing.
+	passing bool
+	// costs, when set, is the session's cumulative USD cost after each
+	// command, sent as a usage_update.
+	costs []float64
 }
 
 func scrubFile(in, out string) error {
@@ -132,6 +147,10 @@ func scrubFile(in, out string) error {
 // turn. loop-repeat runs the same command three times; failing-attempts
 // runs three different ones. Message shapes follow the spike's run C.
 func writeShellFixture(out, sid string, commands []string) error {
+	return writeShellFixtureWith(out, sid, commands, shellOpts{})
+}
+
+func writeShellFixtureWith(out, sid string, commands []string, opts shellOpts) error {
 	base := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
 	var recs []map[string]any
 	add := func(rec map[string]any) {
@@ -191,13 +210,24 @@ func writeShellFixture(out, sid string, commands []string) error {
 		}}})
 		add(map[string]any{"dir": "client", "event": "client.permission", "chosen": "once", "kind": "execute", "title": command, "toolCallId": id})
 		add(map[string]any{"dir": "client->agent", "msg": map[string]any{"jsonrpc": "2.0", "id": i - 1, "result": map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": "once"}}}})
+		output, exit, next := failOutput, 1, "The test still fails. Let me run it again."
+		if opts.passing {
+			output, exit, next = "ok  \texample.com/mathx\t0.002s\n", 0, "That passed. Running the next check."
+		}
 		update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed", "locations": locations,
-			"content":   []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": failOutput}}},
-			"rawOutput": map[string]any{"metadata": map[string]any{"exit": 1, "status": "completed", "truncated": false}},
+			"content":   []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": output}}},
+			"rawOutput": map[string]any{"metadata": map[string]any{"exit": exit, "status": "completed", "truncated": false}},
 		})
-		message("The test still fails. Let me run it again.")
+		if i <= len(opts.costs) {
+			update(map[string]any{"sessionUpdate": "usage_update", "size": 16384, "used": 1280 * i, "cost": map[string]any{"amount": opts.costs[i-1], "currency": "USD"}})
+		}
+		message(next)
 	}
-	update(map[string]any{"sessionUpdate": "usage_update", "size": 16384, "used": 5120, "cost": map[string]any{"amount": 0, "currency": "USD"}})
+	finalCost := 0.0
+	if len(opts.costs) > 0 {
+		finalCost = opts.costs[len(opts.costs)-1]
+	}
+	update(map[string]any{"sessionUpdate": "usage_update", "size": 16384, "used": 5120, "cost": map[string]any{"amount": finalCost, "currency": "USD"}})
 	add(map[string]any{"dir": "agent->client", "msg": map[string]any{"jsonrpc": "2.0", "id": 3, "result": map[string]any{
 		"stopReason": "end_turn",
 		"usage":      map[string]any{"inputTokens": 4800, "outputTokens": 320, "totalTokens": 5120},

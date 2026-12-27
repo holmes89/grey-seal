@@ -114,6 +114,41 @@ func (s *AgentRunRepoTestSuite) TestMigrationDownAndUp() {
 	s.Empty(got.GetIsolation())
 }
 
+func (s *AgentRunRepoTestSuite) TestModelFieldsAndTicketFilter() {
+	ctx := context.Background()
+	builder := newRun("00000000-0000-0000-0000-0000000000b1")
+	builder.Role, builder.Model, builder.ModelFamily = "builder", "opencode-go/qwen3.8-max", "qwen"
+	other := newRun("00000000-0000-0000-0000-0000000000b2")
+	other.TicketUuid = "ticket-2"
+	s.Require().NoError(s.runs.Create(ctx, builder))
+	s.Require().NoError(s.runs.Create(ctx, other))
+
+	list, err := s.runs.List(ctx, "", 0, map[string][]any{"ticket_uuid": {"ticket-1"}})
+	s.Require().NoError(err)
+	s.Require().Len(list, 1)
+	s.Equal("builder", list[0].GetRole())
+	s.Equal("opencode-go/qwen3.8-max", list[0].GetModel())
+	s.Equal("qwen", list[0].GetModelFamily())
+}
+
+// The model migration's down step removes role, model and model_family.
+func (s *AgentRunRepoTestSuite) TestModelMigrationDownAndUp() {
+	db := s.db.DB()
+	goose.SetBaseFS(repo.Migrations)
+	s.Require().NoError(goose.SetDialect("postgres"))
+	s.T().Cleanup(func() { _ = goose.Up(db, "migrations") })
+
+	s.Require().NoError(goose.DownTo(db, "migrations", 6))
+	for _, col := range []string{"role", "model", "model_family"} {
+		s.False(s.hasColumn(col), col)
+	}
+	s.True(s.hasColumn("handoff_status"))
+	s.Require().NoError(goose.Up(db, "migrations"))
+	for _, col := range []string{"role", "model", "model_family"} {
+		s.True(s.hasColumn(col), col)
+	}
+}
+
 func (s *AgentRunRepoTestSuite) hasColumn(name string) bool {
 	var n int
 	err := s.db.DB().QueryRow(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'agent_runs' AND column_name = $1`, name).Scan(&n)
